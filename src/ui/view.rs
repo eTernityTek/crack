@@ -23,6 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
+/// Splits queued messages into those that can join a running turn and those that can't.
+fn split_queued(queued: Vec<String>) -> (Vec<String>, Vec<String>) {
+    queued.into_iter().partition(|text| !text.starts_with('/'))
+}
+
 pub(super) struct Running {
     pub cancel: watch::Sender<bool>,
     pub started: Instant,
@@ -270,6 +275,8 @@ pub struct CrackView {
     pub(super) session_rules: Arc<Mutex<Vec<String>>>,
     /// Messages sent while a turn runs, sent in order when it ends.
     pub(super) queued: Vec<String>,
+    /// Text selected in the transcript.
+    pub(super) text_selection: super::select::TextSelection,
     /// Tool calls waiting for approval, by tab.
     pub(super) approvals: HashMap<u64, agent::ApprovalRequest>,
     /// For a file change waiting on approval: its hunks and which are ticked.
@@ -400,6 +407,7 @@ impl CrackView {
             running: None,
             esc_armed: None,
             close_armed: None,
+            text_selection: Default::default(),
             queued: Vec::new(),
             welcome: !crate::state::State::load().welcomed,
             todos,
@@ -690,10 +698,19 @@ impl CrackView {
             InputEvent::Changed => self.update_autocomplete(cx),
             InputEvent::SubmitAside => {
                 let text = self.input.read(cx).text().to_owned();
-                if !text.trim().is_empty() {
+                if text.trim().is_empty() {
+                    self.send_queued_now(cx);
+                } else {
                     self.input.update(cx, |input, cx| input.set_text("", cx));
                     self.send_aside(text, cx);
                 }
+            }
+            InputEvent::PressedInside => {
+                self.text_selection.clear();
+                cx.notify();
+            }
+            InputEvent::CopyOutside => {
+                self.copy_selection(cx);
             }
             InputEvent::Submit => {
                 if !self.autocomplete.is_empty() {
@@ -1921,6 +1938,32 @@ impl CrackView {
             None => self.start_turn(text, cx),
         }
         cx.notify();
+    }
+
+    /// ctrl-enter on an empty prompt: queued messages go to the running turn now.
+    /// Queued skill commands stay queued, since they only expand when a turn starts.
+    pub(super) fn send_queued_now(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = &self.running else {
+            self.send_queued(cx);
+            return;
+        };
+        let (now, later) = split_queued(std::mem::take(&mut self.queued));
+        self.queued = later;
+        if !now.is_empty() {
+            running.asides.lock().unwrap().extend(now);
+            self.show_toast("Sent: the model sees it before its next step", false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Copies the transcript's selected text. Returns false when none is selected.
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.text_selection.text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast("Copied the selected text", false, cx);
+        true
     }
 
     /// Takes a queued message back out.
@@ -3995,5 +4038,18 @@ mod history_tests {
         assert_eq!(step(1, "second").as_deref(), Some("my long unsent text"));
         // Down again does nothing.
         assert_eq!(step(1, "my long unsent text"), None);
+    }
+}
+
+#[cfg(test)]
+mod send_now_tests {
+    use super::split_queued;
+
+    #[test]
+    fn queued_messages_can_go_now_but_skill_commands_wait() {
+        let queued = ["use tabs", "/review src", "then test"].map(String::from);
+        let (now, later) = split_queued(queued.to_vec());
+        assert_eq!(now, ["use tabs", "then test"]);
+        assert_eq!(later, ["/review src"]);
     }
 }

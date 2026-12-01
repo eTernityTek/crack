@@ -132,6 +132,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-a", SelectAll, ctx),
         KeyBinding::new("secondary-v", Paste, ctx),
         KeyBinding::new("ctrl-shift-v", Paste, ctx),
+        KeyBinding::new("shift-insert", Paste, ctx),
         // ctrl-x is the leader key, so cut is ctrl-shift-x.
         KeyBinding::new("ctrl-shift-x", Cut, ctx),
         KeyBinding::new("ctrl-shift-c", Copy, ctx),
@@ -149,6 +150,10 @@ pub enum InputEvent {
     Submit,
     /// ctrl-enter: send to the running turn now.
     SubmitAside,
+    /// Copy was pressed with nothing selected here.
+    CopyOutside,
+    /// The mouse was pressed in the text.
+    PressedInside,
     Changed,
     /// Up on the first row (history, list navigation).
     Up,
@@ -459,10 +464,43 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.masked && !self.selected_range.is_empty() {
-            let selected = self.content[self.selected_range.clone()].to_string();
+        if self.selected_range.is_empty() {
+            cx.emit(InputEvent::CopyOutside);
+        } else if let Some(selected) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected));
         }
+    }
+
+    /// The selected text, unless the field hides what it holds.
+    pub fn selected_text(&self) -> Option<String> {
+        (!self.masked && !self.selected_range.is_empty())
+            .then(|| self.content[self.selected_range.clone()].to_string())
+    }
+
+    /// Drops the selection, leaving the caret where it was.
+    pub fn collapse_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            let at = self.cursor_offset();
+            self.move_to(at, cx);
+        }
+    }
+
+    /// Middle click pastes what was last selected, as other X11 and Wayland apps do.
+    fn on_middle_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+            window.focus(&self.focus_handle);
+            let at = self.index_for_position(event.position);
+            self.move_to(at, cx);
+            self.replace_selection(&text, window, cx);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = (event, window, cx);
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -514,6 +552,8 @@ impl TextInput {
             cx.notify();
             return;
         }
+        // Selecting here replaces any selection in the transcript.
+        cx.emit(InputEvent::PressedInside);
         self.is_selecting = true;
         let offset = self.index_for_position(event.position);
         if event.modifiers.shift {
@@ -1177,6 +1217,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::submit_aside))
             .on_action(cx.listener(Self::newline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

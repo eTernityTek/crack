@@ -270,7 +270,10 @@ impl ProvidersDialog {
                     InputEvent::Submit | InputEvent::SubmitAside => this.save(window, cx),
                     InputEvent::Up => this.move_field(input, -1, window, cx),
                     InputEvent::Down => this.move_field(input, 1, window, cx),
-                    InputEvent::Changed | InputEvent::PasteImage(_) => {}
+                    InputEvent::Changed
+                    | InputEvent::PasteImage(_)
+                    | InputEvent::CopyOutside
+                    | InputEvent::PressedInside => {}
                 },
             ));
             inputs.push((spec, input));

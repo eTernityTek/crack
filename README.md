@@ -245,7 +245,7 @@ that issued it.
 | Key | Action |
 |---|---|
 | `enter` / `shift-enter`, `ctrl-j` | Send / new line |
-| `ctrl-enter` (`cmd-enter` on macOS) | Tell the running turn now, same as `/btw` |
+| `ctrl-enter` (`cmd-enter` on macOS) | Tell the running turn now, same as `/btw`; on an empty prompt, send what's queued |
 | `tab`, `shift-tab` | Cycle agent: Build (all tools) and Plan (read-only) |
 | `ctrl-p` | Command palette |
 | `ctrl-x p` | Providers: connect API keys, cloud accounts and local servers |
@@ -259,7 +259,9 @@ that issued it.
 | `ctrl-x y` | Copy last response |
 | `esc esc` | Interrupt the running turn |
 | `up` / `down` | Prompt history |
-| `ctrl-c` | Clear the prompt (it never quits; `ctrl-x q` does) |
+| `ctrl-c` | Copy the selected text; with none, clear the prompt (it never quits; `ctrl-x q` does) |
+| `ctrl-shift-c` | Copy the selected text |
+| `ctrl-v`, `ctrl-shift-v`, `shift-insert` | Paste into the prompt |
 | `ctrl-d` `ctrl-d` | Close this tab |
 
 Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `/agents`,
@@ -273,6 +275,12 @@ in the prompt goes with the answer, and esc skips (the model decides and says wh
 assumed). Headless runs answer for themselves, or a host program answers over
 `--permission-prompt stdio` with `{"type":"permission_response","id":…,"answer":"…"}`.
 
+**Selecting text.** Drag over the conversation to select it, including across
+messages, code blocks and tool output; double-click takes a word and triple-click a
+paragraph, and shift-click extends. On Linux, selecting also fills the middle-click
+selection, and a middle click in the prompt pastes it. A plain click on your own
+message still opens the rewind menu; a drag doesn't.
+
 **While a turn runs**, you can keep typing:
 
 - `enter` queues the message. Queued messages show above the prompt (click × to drop
@@ -280,7 +288,12 @@ assumed). Headless runs answer for themselves, or a host program answers over
   `enter` on an empty prompt to send the next one.
 - `ctrl-enter` (or `/btw <note>`) tells the running turn now, without stopping it. The
   model sees the note before its next step, and it shows in the transcript as "btw".
-  If the turn finishes before reading it, it is sent as the next message.
+  If the turn finishes before reading it, it is sent as the next message. On an empty
+  prompt, `ctrl-enter` sends the queued messages this way (queued skill commands stay
+  queued). Until the model reads them they show above the prompt as "Sending". A turn
+  that is only waiting on subagents (`task` or `wait_for_agents`) stops waiting so the
+  note is read at once; the subagents keep working. A running shell command or other
+  tool finishes first.
 
 Sessions are saved in a SQLite database, `~/.local/share/crack/crack.db` (or
 `$CRACK_DATA_DIR`), as they happen, so a crash loses at most the last few events.

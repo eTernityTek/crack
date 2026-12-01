@@ -290,18 +290,47 @@ impl CrackView {
             column = column.child(list);
         }
 
+        // Messages sent to the running turn that the model hasn't read yet.
+        let pending: Vec<String> = self
+            .running
+            .as_ref()
+            .map(|r| r.asides.lock().unwrap().clone())
+            .unwrap_or_default();
+        if !pending.is_empty() {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pb(px(6.))
+                .text_size(theme::SMALL_SIZE)
+                .child(div().text_color(theme::muted()).child(
+                    "Sending: the model reads it before its next step (a running command finishes first)",
+                ));
+            for text in pending {
+                list = list.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(3.))
+                        .bg(theme::raised())
+                        .text_color(theme::text_soft())
+                        .truncate()
+                        .child(text),
+                );
+            }
+            column = column.child(list);
+        }
+
         // Messages waiting for the running turn to end.
         if !self.queued.is_empty() {
-            let mut list =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .pb(px(6.))
-                    .text_size(theme::SMALL_SIZE)
-                    .child(div().text_color(theme::muted()).child(
-                        "Queued, sent when this turn ends (ctrl-enter tells it now instead)",
-                    ));
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pb(px(6.))
+                .text_size(theme::SMALL_SIZE)
+                .child(div().text_color(theme::muted()).child(
+                    "Queued, sent when this turn ends (ctrl-enter on an empty prompt sends now)",
+                ));
             for (i, text) in self.queued.iter().enumerate() {
                 list = list.child(
                     div()
@@ -528,27 +557,41 @@ impl CrackView {
                 );
         }
 
+        // No room for the logo in a short window.
+        let short = window.viewport_size().height < px(620.);
         div()
             .flex()
             .flex_col()
             .size_full()
             .px(px(24.))
             .child(div().flex_1())
+            // The logo and what's under it scroll in a small window, so the prompt
+            // below them always stays on screen.
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_center()
-                    .child(self.render_logo(window)),
+                div().id("home-top").min_h_0().overflow_y_scroll().child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .when(!short, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_center()
+                                    .child(self.render_logo(window)),
+                            )
+                            .child(div().h(px(32.)))
+                        })
+                        .child(if self.welcome {
+                            self.render_welcome(cx)
+                        } else {
+                            self.render_recent(cx)
+                        }),
+                ),
             )
-            .child(div().h(px(32.)))
-            .child(if self.welcome {
-                self.render_welcome(cx)
-            } else {
-                self.render_recent(cx)
-            })
             .child(
-                div().flex().flex_row().justify_center().child(
+                div().flex_none().flex().flex_row().justify_center().child(
                     div()
                         .w_full()
                         .min_w_0()
@@ -646,26 +689,25 @@ impl CrackView {
             } else {
                 div().child(tool_icon(name)).into_any_element()
             };
-            let mut row = div()
-                .id(("tool", index))
-                .flex()
-                .flex_col()
-                .pl(px(24.))
-                .text_color(color)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.))
-                        .child(div().w(px(22.)).flex_none().child(icon))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(meta.title.clone()),
-                        ),
-                );
+            let mut row =
+                div()
+                    .id(("tool", index))
+                    .flex()
+                    .flex_col()
+                    .pl(px(24.))
+                    .text_color(color)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.))
+                            .child(div().w(px(22.)).flex_none().child(icon))
+                            .child(
+                                div().flex_1().min_w_0().truncate().child(
+                                    self.text_selection.line((index, 0), meta.title.clone()),
+                                ),
+                            ),
+                    );
             // A running subagent's live status; a finished one links to its transcript.
             if running
                 && name == "task"
@@ -755,12 +797,20 @@ impl CrackView {
                         .take(200)
                         .collect()
                 };
-                row = row.child(div().pl(px(24.)).text_color(theme::error()).child(shown));
+                row = row.child(
+                    div()
+                        .pl(px(24.))
+                        .text_color(theme::error())
+                        .child(self.text_selection.line((index, 1), shown)),
+                );
             }
             let id = id.to_owned();
             return row
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.text_selection.is_empty() {
+                        return;
+                    }
                     if !this.expanded.remove(&id) {
                         this.expanded.insert(id.clone());
                     }
@@ -789,11 +839,14 @@ impl CrackView {
                 break;
             }
             shown += 1;
-            let text = SharedString::from(if line.is_empty() {
-                " ".to_owned()
-            } else {
-                line.to_string()
-            });
+            let text = self.text_selection.line(
+                (index, shown),
+                if line.is_empty() {
+                    " ".to_owned()
+                } else {
+                    line.to_string()
+                },
+            );
             let el = match meta.kind {
                 DisplayKind::Diff if line.starts_with('+') => div()
                     .bg(theme::diff_added_bg())
@@ -840,9 +893,16 @@ impl CrackView {
             .px(px(16.))
             .py(px(10.))
             .cursor_pointer()
-            .child(div().text_color(theme::muted()).child(header))
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .child(self.text_selection.line((index, 0), header)),
+            )
             .when(!detail.is_empty(), |d| d.child(body))
             .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.text_selection.is_empty() {
+                    return;
+                }
                 if !this.expanded.remove(&id) {
                     this.expanded.insert(id.clone());
                 }
@@ -910,11 +970,20 @@ impl CrackView {
                     .px(px(16.))
                     .py(px(10.))
                     .hover(|d| d.bg(theme::raised_high()))
-                    .child(content.child(div().text_color(theme::text()).child(text.clone())))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.rewind_to(index, window, cx)),
+                    .child(
+                        content.child(
+                            div()
+                                .text_color(theme::text())
+                                .child(self.text_selection.line((index, 0), text.clone())),
+                        ),
                     )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // A drag that selected text isn't a click on the message.
+                        if this.text_selection.is_empty() {
+                            this.rewind_to(index, window, cx)
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, _, cx| this.copy_text(copy.clone(), cx)),
@@ -926,6 +995,8 @@ impl CrackView {
                 .child(super::markdown::render(
                     &self.markdown(text),
                     theme::md_text(),
+                    &self.text_selection,
+                    index,
                 ))
                 .into_any_element(),
             Entry::Thinking { text, done } => {
@@ -983,12 +1054,17 @@ impl CrackView {
                             .child(super::markdown::render(
                                 &self.markdown(text),
                                 theme::muted(),
+                                &self.text_selection,
+                                index,
                             )),
                     );
                 }
                 column
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.text_selection.is_empty() {
+                            return;
+                        }
                         if !this.expanded.remove(&key) {
                             this.expanded.insert(key.clone());
                         }
@@ -1092,17 +1168,24 @@ impl CrackView {
                         .text_color(theme::muted())
                         .child("btw"),
                 )
-                .child(div().text_color(theme::text_soft()).child(text.clone()))
+                .child(
+                    div()
+                        .text_color(theme::text_soft())
+                        .child(self.text_selection.line((index, 0), text.clone())),
+                )
                 .into_any_element(),
             Entry::Notice { text } => div()
                 .pl(px(24.))
                 .text_color(theme::muted())
-                .child(text.clone())
+                .child(self.text_selection.line((index, 0), text.clone()))
                 .into_any_element(),
             Entry::Error { text } => div()
                 .pl(px(24.))
                 .text_color(theme::error())
-                .child(format!("Error: {text}"))
+                .child(
+                    self.text_selection
+                        .line((index, 0), format!("Error: {text}")),
+                )
                 .into_any_element(),
         }
     }
@@ -1152,6 +1235,7 @@ impl CrackView {
             self.scroll.splice(had..had, count - had);
         }
         self.transcript_for = (self.session.id.clone(), count);
+        self.text_selection.show(&self.session.id);
         if self.follow && count > 0 {
             // Past the end: the list settles with the last entry at the bottom.
             self.scroll.scroll_to(ListOffset {
@@ -1162,6 +1246,16 @@ impl CrackView {
         let view = cx.entity();
         let transcript = div()
             .id("transcript")
+            // A press anywhere in the transcript starts over (shift extends); a piece of
+            // text under the pointer then begins the new selection.
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && !event.modifiers.shift {
+                    this.text_selection.clear();
+                    this.input
+                        .update(cx, |input, cx| input.collapse_selection(cx));
+                    cx.notify();
+                }
+            }))
             .flex_1()
             .min_h_0()
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
@@ -1758,9 +1852,14 @@ impl Render for CrackView {
                 this.follow = true;
                 cx.notify();
             }))
-            // ctrl-c only ever clears the prompt; quitting is ctrl-x q or the close button.
+            // ctrl-c copies selected text; with nothing selected it only ever clears the
+            // prompt. Quitting is ctrl-x q or the close button.
             .on_action(cx.listener(|this, _: &ClearPrompt, _, cx| {
-                this.input.update(cx, |input, cx| input.set_text("", cx));
+                if let Some(text) = this.input.read(cx).selected_text() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                } else if !this.copy_selection(cx) {
+                    this.input.update(cx, |input, cx| input.set_text("", cx));
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),

@@ -127,7 +127,9 @@ impl Picker {
                     InputEvent::Changed => this.refilter(cx),
                     InputEvent::Up => this.move_selection(-1, cx),
                     InputEvent::Down => this.move_selection(1, cx),
-                    InputEvent::PasteImage(_) => {}
+                    InputEvent::PasteImage(_)
+                    | InputEvent::CopyOutside
+                    | InputEvent::PressedInside => {}
                     InputEvent::Submit | InputEvent::SubmitAside => this.confirm(cx),
                 },
             );

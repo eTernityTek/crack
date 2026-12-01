@@ -1375,8 +1375,24 @@ pub async fn run(
         armed: true,
     };
     while lock(&info).state.busy() {
-        if changed.changed().await.is_err() {
-            break;
+        tokio::select! {
+            change = changed.changed() => {
+                if change.is_err() {
+                    break;
+                }
+            }
+            // The user sent something: leave the agent working and let the model read it.
+            _ = crate::agent::aside_arrives(&config.asides) => {
+                guard.armed = false;
+                return ToolOutput::ok(
+                    format!(
+                        "The user sent a message, so this call stopped waiting. {label} was not stopped: it is \
+                         still working in the background. Read the message, then collect its report with \
+                         wait_for_agents."
+                    ),
+                    meta(None, DisplayKind::Inline),
+                );
+            }
         }
     }
     guard.armed = false;
@@ -1654,6 +1670,12 @@ pub async fn team_tool(
                 );
             }
             let deadline = tokio::time::Instant::now() + timeout;
+            // What the user sends this turn ends the wait early.
+            let asides = turn
+                .as_ref()
+                .map(|t| t.config.asides.clone())
+                .unwrap_or_default();
+            let mut interrupted_by_user = false;
             // With any_note, notes not read yet count as news right away.
             let notes_before: Vec<usize> = members
                 .iter()
@@ -1676,14 +1698,25 @@ pub async fn team_tool(
                     break;
                 }
                 let waits = members.iter_mut().map(|(_, rx)| Box::pin(rx.changed()));
-                if tokio::time::timeout_at(deadline, futures::future::select_all(waits))
-                    .await
-                    .is_err()
-                {
-                    break;
+                tokio::select! {
+                    changed = tokio::time::timeout_at(deadline, futures::future::select_all(waits)) => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    _ = crate::agent::aside_arrives(&asides) => {
+                        interrupted_by_user = true;
+                        break;
+                    }
                 }
             }
             let mut text = String::new();
+            if interrupted_by_user {
+                text.push_str(
+                    "The user sent a message, so this stopped waiting early. No agent was stopped; \
+                     call wait_for_agents again after reading it.\n\n",
+                );
+            }
             for (info, _) in &members {
                 let mut i = lock(info);
                 let notes = i.take_new_notes();
