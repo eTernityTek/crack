@@ -9,7 +9,7 @@
 //! deleted.
 
 use crate::config;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
@@ -117,7 +117,9 @@ fn index_text(data: &str) -> Option<(String, String)> {
 
 /// Indexes the messages of sessions saved before the message index existed.
 fn backfill_message_index(connection: &mut Connection) -> anyhow::Result<()> {
-    let tx = connection.transaction()?;
+    // It reads, then writes: take the write lock first, so another process waits its
+    // turn rather than failing this one.
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     {
         let mut read = tx.prepare("SELECT session, seq, data FROM messages")?;
         let mut insert = tx.prepare(
@@ -217,34 +219,52 @@ pub fn get() -> &'static Store {
     })
 }
 
+/// How long to wait for another process that has the database locked.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn connect(path: &Path) -> anyhow::Result<Connection> {
     let connection = Connection::open(path)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.execute_batch(
-        "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
-    )?;
+    connection.busy_timeout(BUSY_WAIT)?;
+    // Turning on WAL doesn't wait for the busy timeout when another process is doing
+    // the same to a new database, so wait for it here.
+    let started = std::time::Instant::now();
+    while let Err(error) = connection.execute_batch("PRAGMA journal_mode = WAL;") {
+        let busy = error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy);
+        if !busy || started.elapsed() > BUSY_WAIT {
+            return Err(error.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     Ok(connection)
 }
 
 fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
     connection
         .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")?;
-    let current: i64 = connection.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
-        [],
-        |r| r.get(0),
-    )?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = connection.transaction()?;
+    let mut upgraded_to_index = false;
+    loop {
+        // Other processes may be opening this database too. Take the write lock before
+        // reading the version, so each step is applied by exactly one of them.
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |r| r.get(0),
+        )?;
+        let Some(sql) = MIGRATIONS.get(current as usize) else {
+            break;
+        };
         tx.execute_batch(sql)?;
         tx.execute(
             "INSERT INTO schema_version (version) VALUES (?1)",
-            [index as i64 + 1],
+            [current + 1],
         )?;
         tx.commit()?;
+        upgraded_to_index |= current + 1 == 3;
     }
     // The message index starts with what's already saved.
-    if current < 3 && current > 0 {
+    if upgraded_to_index {
         backfill_message_index(connection)?;
     }
     Ok(())
@@ -887,6 +907,36 @@ mod tests {
         store.delete_session(&old.id);
         assert!(store.flush().is_empty());
         assert!(search("flyctl", "", None).is_empty());
+    }
+
+    /// Several processes can open a new or older database at once (`crack batch` runs
+    /// them side by side); each must come out with a working database.
+    #[test]
+    fn opening_at_the_same_time_migrates_once() {
+        for round in 0..40 {
+            let path = temp_dir().join(format!("race-{round}.db"));
+            let gate = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                let opens: Vec<_> = (0..6)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            gate.wait();
+                            let mut connection = connect(&path)?;
+                            migrate(&mut connection)
+                        })
+                    })
+                    .collect();
+                for open in opens {
+                    let result = open.join().unwrap();
+                    assert!(result.is_ok(), "round {round}: {result:?}");
+                }
+            });
+            let db = Connection::open(&path).unwrap();
+            let versions: i64 = db
+                .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(versions, MIGRATIONS.len() as i64, "round {round}");
+        }
     }
 
     #[test]
