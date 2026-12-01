@@ -62,6 +62,8 @@ struct Turn {
     /// Every line it has written, and the channel that carries new ones.
     lines: Mutex<(Vec<String>, Lines)>,
     stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    /// Read only on Unix, to signal the turn's process group.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pid: Option<u32>,
 }
 

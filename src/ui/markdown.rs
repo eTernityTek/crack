@@ -1,9 +1,10 @@
 //! Markdown for assistant messages, drawn with the theme's markdown colors.
 
+use super::select::TextSelection;
 use super::theme;
 use gpui::{
     AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement,
-    SharedString, StrikethroughStyle, Styled, StyledText, div, px,
+    StrikethroughStyle, Styled, div, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -218,9 +219,10 @@ pub fn parse(source: &str) -> Vec<Block> {
     blocks
 }
 
-pub fn render(blocks: &[Block], color: Hsla) -> AnyElement {
+/// `at` is the transcript entry's number: its blocks take the selection keys under it.
+pub fn render(blocks: &[Block], color: Hsla, selection: &TextSelection, at: usize) -> AnyElement {
     let mut column = div().flex().flex_col().gap(px(8.)).min_w_0();
-    for block in blocks {
+    for (n, block) in blocks.iter().enumerate() {
         column = column.child(match block {
             Block::Text {
                 text,
@@ -230,8 +232,18 @@ pub fn render(blocks: &[Block], color: Hsla) -> AnyElement {
                 indent,
                 prefix,
             } => {
-                let styled = StyledText::new(SharedString::from(text.clone()))
-                    .with_highlights(highlights.clone());
+                // List items sit on consecutive lines when copied; paragraphs keep a blank one.
+                let (gap, lead) = match prefix {
+                    Some(prefix) => ("\n", format!("{}{prefix} ", "  ".repeat(*indent))),
+                    None => ("\n\n", String::new()),
+                };
+                let styled = selection.piece(
+                    (at, n),
+                    text.clone(),
+                    |styled| styled.with_highlights(highlights.clone()),
+                    gap,
+                    lead,
+                );
                 let mut row = div()
                     .flex()
                     .flex_row()
@@ -269,14 +281,20 @@ pub fn render(blocks: &[Block], color: Hsla) -> AnyElement {
                 .py(px(8.))
                 .text_color(theme::md_text())
                 .overflow_hidden()
-                .child(
-                    StyledText::new(SharedString::from(text.clone())).with_highlights(
-                        spans
-                            .iter()
-                            .map(|(range, kind)| (range.clone(), code_style(*kind)))
-                            .collect::<Vec<_>>(),
-                    ),
-                )
+                .child(selection.piece(
+                    (at, n),
+                    text.clone(),
+                    |styled| {
+                        styled.with_highlights(
+                            spans
+                                .iter()
+                                .map(|(range, kind)| (range.clone(), code_style(*kind)))
+                                .collect::<Vec<_>>(),
+                        )
+                    },
+                    "\n\n",
+                    "",
+                ))
                 .into_any_element(),
             Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
         });

@@ -1865,6 +1865,14 @@ pub(crate) enum ApprovalWaitError {
     TimedOut,
 }
 
+/// Returns once the user has sent the running turn something it hasn't read. Tools that
+/// only wait (on subagents) use it to hand the turn back, so the message is read now.
+pub async fn aside_arrives(asides: &std::sync::Mutex<Vec<String>>) {
+    while asides.lock().unwrap().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 /// Waits for an approval answer, or until `timeout` elapses. Subagents must have a
 /// finite timeout: their approval is visible only in their own status line, so an
 /// unanswered wait would otherwise be invisible to the person and to the parent, and

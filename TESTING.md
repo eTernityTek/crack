@@ -133,6 +133,12 @@ and how it feels to use.
 
 ## The window (needs a person clicking)
 
+- [ ] **Text selection**: drag-selecting while a reply is still streaming, dragging past
+  the top or bottom of the transcript (it doesn't scroll by itself yet), selecting in a
+  subagent's transcript, an input method (IME) alongside it, and middle-click paste on
+  Wayland. Selecting, copying and pasting are checked on X11 (see Checked).
+- [ ] **Resizing and selection on macOS, Windows and Wayland**: checked on X11 only.
+
 - [ ] **Patch review, hunk by hunk**: review mode with a GPT model, untick some hunks
   in a multi-file patch, check only the kept ones are written. The partial write is
   unit-tested; the clicking isn't.
@@ -175,3 +181,10 @@ and how it feels to use.
   with the test run as evidence.
 - 2026-11-28: **`/review`** of uncommitted changes (GLM): read-only tools only, findings
   with `path:line`, most serious first.
+- 2026-12-01: **Send now, resizing, and select/copy/paste** (X11, Xvfb 1024x768 with
+  the Muffin window manager, scripted mouse and keys against a local mock provider):
+  ctrl-enter on an empty prompt delivers queued messages; it ends a foreground `task`
+  wait and a `wait_for_agents` wait within a second, leaving the subagent working; the
+  window shrinks to 560x400 and grows again with the prompt still on screen; drag,
+  double and triple click, wrapped lines, several messages and tool output copy as
+  expected; ctrl-v, ctrl-shift-v, shift-insert and middle click paste.

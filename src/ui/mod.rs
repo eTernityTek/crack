@@ -10,6 +10,7 @@ mod memory;
 mod picker;
 mod providers;
 pub mod render;
+mod select;
 mod settings;
 mod terminal;
 mod theme;
@@ -111,11 +112,21 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x h", "Help"),
     ("esc esc", "Interrupt the running turn"),
     ("enter", "Send (queued while a turn runs)"),
-    ("ctrl-enter", "Tell the running turn now (/btw)"),
+    (
+        "ctrl-enter",
+        "Tell the running turn now (/btw); on an empty prompt, send what's queued",
+    ),
     ("shift-enter / ctrl-j", "New line"),
     ("up / down", "Prompt history"),
     ("pageup / pagedown", "Scroll"),
-    ("ctrl-c", "Clear the prompt"),
+    (
+        "ctrl-c",
+        "Copy the selected text; with none, clear the prompt",
+    ),
+    (
+        "drag / double-click",
+        "Select text (middle click pastes it into the prompt)",
+    ),
     ("ctrl-d ctrl-d", "Close this tab"),
     ("ctrl-x q", "Quit"),
 ];
@@ -284,8 +295,12 @@ fn load_user_keybindings(cx: &mut App) {
 }
 
 /// The smallest the window can be resized to.
-const MIN_WIDTH: Pixels = px(900.);
-const MIN_HEIGHT: Pixels = px(750.);
+/// The smallest the window can be made: small enough to share a small screen.
+const MIN_WIDTH: Pixels = px(560.);
+const MIN_HEIGHT: Pixels = px(400.);
+/// The smallest a new window opens at.
+const OPEN_WIDTH: Pixels = px(900.);
+const OPEN_HEIGHT: Pixels = px(750.);
 
 /// Opens the window and runs until it closes.
 pub fn run(
@@ -309,8 +324,8 @@ pub fn run(
             .map(|d| d.bounds().size)
             .unwrap_or(size(px(1920.), px(1080.)));
         let default_size = size(
-            (screen.width * 0.6).clamp(MIN_WIDTH, px(1280.)),
-            (screen.height * 0.6).clamp(MIN_HEIGHT, px(900.)),
+            (screen.width * 0.6).clamp(OPEN_WIDTH, px(1280.)),
+            (screen.height * 0.6).clamp(OPEN_HEIGHT, px(900.)),
         );
         // The size the window had last time, kept within the screen.
         let remembered = crate::state::State::load();
