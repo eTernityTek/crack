@@ -592,31 +592,41 @@ impl MageView {
             .flex_col()
             .size_full()
             .px(px(24.))
-            .child(div().flex_1())
-            // The logo and what's under it scroll in a small window, so the prompt
+            // The logo and what's under it sit just above the prompt. They get any
+            // spare room first and scroll only when there isn't enough, so the prompt
             // below them always stays on screen.
             .child(
-                div().id("home-top").min_h_0().overflow_y_scroll().child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .when(!short, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .justify_center()
-                                    .child(self.render_logo(window)),
-                            )
-                            .child(div().h(px(32.)))
-                        })
-                        .child(if self.welcome {
-                            self.render_welcome(cx)
-                        } else {
-                            self.render_recent(cx)
-                        }),
-                ),
+                div()
+                    .id("home-top")
+                    .flex_auto()
+                    .w_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when(!short, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_center()
+                                        .child(self.render_logo(window)),
+                                )
+                                .child(div().h(px(32.)))
+                            })
+                            .child(if self.welcome {
+                                self.render_welcome(cx)
+                            } else {
+                                self.render_recent(cx)
+                            }),
+                    ),
             )
             .child(
                 div().flex_none().flex().flex_row().justify_center().child(
