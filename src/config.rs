@@ -1,6 +1,6 @@
-//! Configuration: `~/.config/crack/config.toml`, then the profile's
-//! `~/.config/crack/profiles/<name>.toml` when one is chosen (`--profile`), overridden
-//! by the nearest `.crack/config.toml` or `crack.toml` found walking up from the
+//! Configuration: `~/.config/mage/config.toml`, then the profile's
+//! `~/.config/mage/profiles/<name>.toml` when one is chosen (`--profile`), overridden
+//! by the nearest `.mage/config.toml` or `mage.toml` found walking up from the
 //! working directory.
 
 use serde::Deserialize;
@@ -36,14 +36,14 @@ pub struct Config {
     pub web_search: Option<String>,
     /// Trim long, noisy shell output before the model sees it (default true).
     pub trim_output: Option<bool>,
-    /// Check GitHub once a day for a newer crack and say so (default false).
+    /// Check GitHub once a day for a newer mage and say so (default false).
     pub update_check: Option<bool>,
     /// Headless runs wait this long for subagents still working when a turn ends
     /// (default 600 seconds).
     pub background_wait_secs: Option<u64>,
     /// An idle window starts a turn when a subagent finishes or asks something (default true).
     pub wake_on_background: Option<bool>,
-    /// On Linux, install crack's icon and desktop entry under ~/.local/share so the
+    /// On Linux, install mage's icon and desktop entry under ~/.local/share so the
     /// window shows its icon (default true).
     pub desktop_integration: Option<bool>,
     /// A plain launch reopens the tabs open at last quit, instead of the start
@@ -82,7 +82,7 @@ pub struct Config {
     pub learning_memory_turns: Option<u32>,
     /// Review for skills after this many model requests without a skill written (default 10).
     pub learning_skill_steps: Option<u32>,
-    /// Archive skills crack created when unused for this many days; 0 keeps them (default 30).
+    /// Archive skills mage created when unused for this many days; 0 keeps them (default 30).
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
     pub auto_title: Option<bool>,
@@ -101,6 +101,21 @@ pub struct Config {
     pub image_model: Option<String>,
     /// The video service for `generate_video`, the same way.
     pub video_model: Option<String>,
+    /// Where shell commands run (`[shell]`, from the user's own config only).
+    pub shell: crate::remote::ShellConfig,
+    /// A shared kanban server (`mage kanban serve` elsewhere) the window's kanban uses
+    /// instead of this computer's own boards.
+    pub kanban_server: Option<String>,
+    /// The notes folder that `search_notes` searches (`[notes]`; without a `dir` the notes tools are off).
+    pub notes: crate::notes::Settings,
+    /// An outside memory service (`[memory_service]`, from the user's own config only).
+    pub memory_service: crate::memory_service::Settings,
+    /// Talking to mage (`[voice]`, from the user's own config only).
+    pub voice: crate::voice::Settings,
+    /// The `desktop` tool (`[desktop]`, from the user's own config only).
+    pub desktop: crate::desktop_control::Settings,
+    /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
+    pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
     /// data directory).
     #[allow(dead_code)]
@@ -168,7 +183,8 @@ pub struct ProviderConfig {
     pub replay_reasoning: Option<bool>,
     /// Extra top-level request fields, e.g. `extra_body = { reasoning_split = true }`.
     pub extra_body: BTreeMap<String, serde_json::Value>,
-    /// Send `max_tokens`, capped at this many output tokens.
+    /// Send `max_tokens`, capped at this many output tokens (default for local servers
+    /// and `MAGE_BASE_URL`: 64000; for hosted APIs, none is sent unless this is set).
     pub max_output_tokens: Option<u32>,
     /// A local server: shown only when it answers.
     pub local: Option<bool>,
@@ -262,6 +278,11 @@ impl Config {
                 for hook in layer.hooks.values_mut().flatten() {
                     hook.from_project = true;
                 }
+                // A project doesn't choose where commands run, or where memories go.
+                layer.shell = Default::default();
+                layer.memory_service = Default::default();
+                layer.voice = Default::default();
+                layer.desktop = Default::default();
             }
             config.overlay(layer);
         }
@@ -274,6 +295,23 @@ impl Config {
         }
         // Enabled plugins add skills, and (once approved) hooks and MCP servers.
         crate::plugins::apply(&mut config, cwd);
+        // The organisation's policy goes over everything else.
+        let policy = policy_path();
+        if policy.is_file() {
+            let text = std::fs::read_to_string(&policy)?;
+            let mut table: toml::Table = text
+                .parse()
+                .map_err(|e| anyhow::anyhow!("{}: {e}", policy.display()))?;
+            // `[policy]` is read on its own (crate::org); the rest is settings.
+            table.remove("policy");
+            let layer: Config = toml::Value::Table(table)
+                .try_into()
+                .map_err(|e| anyhow::anyhow!("{}: {e}", policy.display()))?;
+            config.overlay(layer);
+        }
+        if crate::org::get().disables("mcp") {
+            config.mcp.clear();
+        }
         Ok(config)
     }
 
@@ -367,6 +405,27 @@ impl Config {
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
         }
+        if !layer.mixture.models.is_empty() {
+            self.mixture = layer.mixture;
+        }
+        if layer.kanban_server.is_some() {
+            self.kanban_server = layer.kanban_server;
+        }
+        if layer.notes != Default::default() {
+            self.notes = layer.notes;
+        }
+        if layer.shell.backend.is_some() {
+            self.shell = layer.shell;
+        }
+        if layer.memory_service.name().is_some() {
+            self.memory_service = layer.memory_service;
+        }
+        if layer.voice != Default::default() {
+            self.voice = layer.voice;
+        }
+        if layer.desktop.enabled || layer.desktop.backend.is_some() {
+            self.desktop = layer.desktop;
+        }
         if layer.video_model.is_some() {
             self.video_model = layer.video_model;
         }
@@ -427,21 +486,21 @@ impl Config {
     }
 }
 
-/// `~/.config/crack` (or `$CRACK_CONFIG_DIR`).
+/// `~/.config/mage` (or `$MAGE_CONFIG_DIR`).
 pub fn global_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CRACK_CONFIG_DIR") {
+    if let Ok(dir) = std::env::var("MAGE_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }
-    dirs::config_dir().map(|d| d.join("crack"))
+    dirs::config_dir().map(|d| d.join("mage"))
 }
 
-/// `~/.local/share/crack` (the database, logs), or `$CRACK_DATA_DIR`.
+/// `~/.local/share/mage` (the database, logs), or `$MAGE_DATA_DIR`.
 pub fn data_dir() -> PathBuf {
-    let base = match std::env::var("CRACK_DATA_DIR") {
+    let base = match std::env::var("MAGE_DATA_DIR") {
         Ok(dir) => PathBuf::from(dir),
         Err(_) => dirs::data_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("crack"),
+            .join("mage"),
     };
     // A profile keeps its own sessions, memory and usage, unless it shares them.
     match profile() {
@@ -450,10 +509,28 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-/// The chosen profile (`--profile`, which sets `CRACK_PROFILE` for everything crack
+/// The organisation's policy, which no other setting overrides: `$MAGE_POLICY`, or
+/// `/etc/mage/policy.toml` (`/Library/Application Support/mage/policy.toml` on macOS,
+/// `%ProgramData%\mage\policy.toml` on Windows).
+pub fn policy_path() -> PathBuf {
+    if let Ok(path) = std::env::var("MAGE_POLICY") {
+        return PathBuf::from(path);
+    }
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/mage/policy.toml")
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
+            .join("mage")
+            .join("policy.toml")
+    } else {
+        PathBuf::from("/etc/mage/policy.toml")
+    }
+}
+
+/// The chosen profile (`--profile`, which sets `MAGE_PROFILE` for everything mage
 /// starts too).
 pub fn profile() -> Option<String> {
-    std::env::var("CRACK_PROFILE")
+    std::env::var("MAGE_PROFILE")
         .ok()
         .map(|p| p.trim().to_owned())
         .filter(|p| {
@@ -483,7 +560,7 @@ fn profile_shares_data() -> bool {
     })
 }
 
-/// The profiles there are (`~/.config/crack/profiles/*.toml`).
+/// The profiles there are (`~/.config/mage/profiles/*.toml`).
 pub fn profiles() -> Vec<String> {
     let Some(dir) = global_dir().map(|d| d.join("profiles")) else {
         return Vec::new();
@@ -507,7 +584,7 @@ pub fn profiles() -> Vec<String> {
 fn project_config(cwd: &Path) -> Option<PathBuf> {
     let home = dirs::home_dir();
     for dir in cwd.ancestors() {
-        for candidate in [dir.join(".crack/config.toml"), dir.join("crack.toml")] {
+        for candidate in [dir.join(".mage/config.toml"), dir.join("mage.toml")] {
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -527,7 +604,7 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// `~/.config/crack/credentials.toml`: API keys saved from the interface, readable
+/// `~/.config/mage/credentials.toml`: API keys saved from the interface, readable
 /// only by the user.
 pub fn credentials_path() -> Option<PathBuf> {
     global_dir().map(|d| d.join("credentials.toml"))
@@ -699,9 +776,9 @@ pub fn save_mcp_oauth(path: &Path, url: &str, json: Option<&str>) -> anyhow::Res
     write_private(path, &doc.to_string())
 }
 
-/// Adds a permission rule to the project's config (`.crack/config.toml`, or an
-/// existing `crack.toml`), for "always allow".
-/// Sets `table.key = value` in the user's own config (`~/.config/crack/config.toml`).
+/// Adds a permission rule to the project's config (`.mage/config.toml`, or an
+/// existing `mage.toml`), for "always allow".
+/// Sets `table.key = value` in the user's own config (`~/.config/mage/config.toml`).
 pub fn set_user_value(table: &str, key: &str, value: toml_edit::Value) -> anyhow::Result<PathBuf> {
     let path = global_dir()
         .ok_or_else(|| anyhow::anyhow!("no config folder"))?
@@ -793,10 +870,10 @@ pub fn set_user_top_value(key: &str, value: toml_edit::Value) -> anyhow::Result<
 
 pub fn add_permission_rule(cwd: &Path, list: &str, rule: &str) -> anyhow::Result<PathBuf> {
     let root = crate::context::project_root(cwd);
-    let path = [root.join("crack.toml"), root.join(".crack/config.toml")]
+    let path = [root.join("mage.toml"), root.join(".mage/config.toml")]
         .into_iter()
         .find(|p| p.is_file())
-        .unwrap_or_else(|| root.join(".crack/config.toml"));
+        .unwrap_or_else(|| root.join(".mage/config.toml"));
     let mut doc = read_doc(&path)?;
     if !doc.contains_key("permissions") {
         doc["permissions"] = toml_edit::Item::Table(toml_edit::Table::new());
@@ -826,10 +903,10 @@ mod tests {
 
     #[test]
     fn save_load_and_forget_provider() {
-        let dir = std::env::temp_dir().join(format!("crack-cfg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-cfg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: the only test that touches this variable.
-        unsafe { std::env::set_var("CRACK_CONFIG_DIR", &dir) };
+        unsafe { std::env::set_var("MAGE_CONFIG_DIR", &dir) };
         std::fs::write(dir.join("config.toml"), "# my settings\nmodel = \"x/y\"\n").unwrap();
 
         save_provider(
@@ -867,12 +944,12 @@ mod tests {
         let registry = crate::providers::Registry::load(&config);
         let info = registry.find("gpu").unwrap();
         assert!(info.available);
-        assert_eq!(info.source.as_deref(), Some("key saved in crack"));
+        assert_eq!(info.source.as_deref(), Some("key saved in mage"));
 
         forget_provider("gpu").unwrap();
         let config = Config::load(&dir).unwrap();
         assert!(!config.provider.contains_key("gpu"));
-        unsafe { std::env::remove_var("CRACK_CONFIG_DIR") };
+        unsafe { std::env::remove_var("MAGE_CONFIG_DIR") };
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

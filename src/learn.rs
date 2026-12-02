@@ -1,4 +1,4 @@
-//! Learning: after a turn, crack looks back over the conversation in the background
+//! Learning: after a turn, mage looks back over the conversation in the background
 //! and keeps what will help later: memories (facts) and skills (procedures).
 //!
 //! Two counters decide when a review is due: user turns since a memory was last
@@ -9,7 +9,7 @@
 //! tools. The user's next turn stops it. What it changed shows as one notice, and new
 //! or changed skills wait for the user's review in the Memory panel, like memories.
 //!
-//! Skills crack created and nobody has used for a while are archived (moved into
+//! Skills mage created and nobody has used for a while are archived (moved into
 //! `.archive` beside them, which skill discovery skips).
 
 use crate::agent::{AgentEvent, Events, TurnConfig};
@@ -29,7 +29,7 @@ pub struct Settings {
     pub memory_turns: u32,
     /// Model requests without a skill written before a skill review.
     pub skill_steps: u32,
-    /// Archive skills crack created after this many days unused (0: never).
+    /// Archive skills mage created after this many days unused (0: never).
     pub archive_days: u64,
 }
 
@@ -529,7 +529,7 @@ fn prompt(due: Due, allowed: &[&str]) -> String {
     out
 }
 
-// ---- Skill usage: what crack created, what's used, what needs the user's review ----
+// ---- Skill usage: what mage created, what's used, what needs the user's review ----
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS skill_usage (
@@ -542,13 +542,13 @@ CREATE TABLE IF NOT EXISTS skill_usage (
     archived INTEGER NOT NULL DEFAULT 0);
 ";
 
-/// A skill crack created or changed, as the Memory panel lists it.
+/// A skill mage created or changed, as the Memory panel lists it.
 #[derive(Clone, Debug)]
 pub struct Learned {
     pub path: PathBuf,
     pub name: String,
     /// `review` (the background review), `agent` (the model in a turn) or empty
-    /// (someone else's skill that crack changed).
+    /// (someone else's skill that mage changed).
     pub created_by: String,
     pub session: String,
     pub reason: String,
@@ -618,7 +618,7 @@ impl SkillLog {
         Ok(())
     }
 
-    pub fn created_by_crack(&self, path: &Path) -> bool {
+    pub fn created_by_mage(&self, path: &Path) -> bool {
         self.db()
             .query_row(
                 "SELECT created_by FROM skill_usage WHERE path = ?1",
@@ -647,7 +647,7 @@ impl SkillLog {
         Ok(())
     }
 
-    /// Skills crack created or changed under these folders that still exist, the ones
+    /// Skills mage created or changed under these folders that still exist, the ones
     /// to review first.
     pub fn learned(&self, under: &[PathBuf]) -> anyhow::Result<Vec<Learned>> {
         let db = self.db();
@@ -675,7 +675,7 @@ impl SkillLog {
             .collect())
     }
 
-    /// Skills crack created under these folders, unused for `days` days.
+    /// Skills mage created under these folders, unused for `days` days.
     fn stale(&self, under: &[PathBuf], days: u64) -> anyhow::Result<Vec<PathBuf>> {
         let cutoff = now() - (days as i64) * 86_400;
         let db = self.db();
@@ -692,14 +692,14 @@ impl SkillLog {
     }
 }
 
-/// The shared skill log (in crack's database).
+/// The shared skill log (in mage's database).
 pub fn log() -> &'static SkillLog {
     static LOG: OnceLock<SkillLog> = OnceLock::new();
     LOG.get_or_init(|| {
         let path = if cfg!(test) {
-            std::env::temp_dir().join(format!("crack-test-skills-{}.db", std::process::id()))
+            std::env::temp_dir().join(format!("mage-test-skills-{}.db", std::process::id()))
         } else {
-            crate::config::data_dir().join("crack.db")
+            crate::config::data_dir().join("mage.db")
         };
         SkillLog::open_at(&path).expect("couldn't open the skill log")
     })
@@ -707,7 +707,7 @@ pub fn log() -> &'static SkillLog {
 
 static SKILLS_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Goes up each time crack creates, changes or archives a skill, so a workspace knows
+/// Goes up each time mage creates, changes or archives a skill, so a workspace knows
 /// to look for skills again.
 pub fn skills_generation() -> u64 {
     SKILLS_CHANGED.load(std::sync::atomic::Ordering::Relaxed)
@@ -740,8 +740,8 @@ pub fn skill_written(path: &Path, name: &str, ctx: &ToolContext, created: bool, 
     }
 }
 
-pub fn created_by_crack(path: &Path) -> bool {
-    log().created_by_crack(path)
+pub fn created_by_mage(path: &Path) -> bool {
+    log().created_by_mage(path)
 }
 
 pub fn skill_archived(path: &Path) {
@@ -756,7 +756,7 @@ pub fn skill_roots(cwd: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// Archives skills crack created that nobody used for `days` days; at most once a day
+/// Archives skills mage created that nobody used for `days` days; at most once a day
 /// per project, off the async thread.
 fn curate_soon(cwd: &Path, days: u64) {
     if days == 0 {
@@ -915,14 +915,14 @@ mod tests {
 
     #[test]
     fn skill_log_tracks_learned_and_stale() {
-        let dir = std::env::temp_dir().join(format!("crack-learn-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-learn-{}", uuid::Uuid::new_v4()));
         let log = SkillLog::open_at(&dir.join("db")).unwrap();
         let skill = dir.join("skills/deploy/SKILL.md");
         std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
         std::fs::write(&skill, "---\nname: deploy\ndescription: d\n---\nsteps").unwrap();
         log.written(&skill, "deploy", Some("review"), "s1", "how deploys work")
             .unwrap();
-        assert!(log.created_by_crack(&skill));
+        assert!(log.created_by_mage(&skill));
         let learned = log.learned(std::slice::from_ref(&dir)).unwrap();
         assert_eq!(learned.len(), 1);
         assert!(!learned[0].reviewed);
@@ -944,10 +944,10 @@ mod tests {
             log.stale(std::slice::from_ref(&dir), 30).unwrap(),
             std::slice::from_ref(&skill)
         );
-        // Someone else's skill, only used: not crack's, never stale.
+        // Someone else's skill, only used: not mage's, never stale.
         let theirs = dir.join("skills/theirs/SKILL.md");
         log.used(&theirs, "theirs").unwrap();
-        assert!(!log.created_by_crack(&theirs));
+        assert!(!log.created_by_mage(&theirs));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

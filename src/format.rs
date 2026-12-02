@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn formatters_follow_the_project() {
-        let dir = std::env::temp_dir().join(format!("crack-format-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-format-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let on = Settings::from_config(None);
         // No Cargo.toml: rustfmt isn't assumed.
@@ -406,7 +406,7 @@ mod tests {
         if on_path("rustfmt").is_none() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("crack-format-run-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-format-run-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nedition = \"2021\"\n").unwrap();
         let file = dir.join("src/lib.rs");

@@ -1,12 +1,14 @@
-//! Settings (`/settings`): theme, font, default effort, mode and permissions, by mouse
-//! or keyboard. Choices apply at once; theme and font are remembered in crack's state,
-//! permissions are written to the user's own config file.
+//! Settings: theme, font, default effort, mode, permissions and the rest. What each
+//! setting can be and how a choice is applied live here, shared by the Settings page
+//! (`ui/settings_page.rs`, ctrl-, and /settings) and the keyboard list it replaced.
+//! Choices apply at once; theme and font are remembered in mage's state, the rest is
+//! written to the user's own config file.
 
 use gpui::*;
 
 use super::picker::{PickerItem, PickerKind};
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 
 fn item(id: &str, title: &str, value: String, current: bool) -> PickerItem {
     PickerItem {
@@ -20,7 +22,7 @@ fn item(id: &str, title: &str, value: String, current: bool) -> PickerItem {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn permission(&self, key: &str) -> &str {
         let p = &self.ws.config.permissions;
         let value = match key {
@@ -62,10 +64,31 @@ impl CrackView {
                 false,
             ),
         ];
+        #[cfg(feature = "kanban")]
+        items.push(item(
+            "kanban",
+            "Kanban (a left bar to switch between mage and your boards)",
+            if self.kanban_bar() {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
+        items.push(item(
+            "speak_replies",
+            "Speak replies (read every answer aloud; [voice] in the config picks the voice)",
+            if crate::state::State::load().speak_replies.unwrap_or(false) {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         #[cfg(feature = "web-ui")]
         items.push(item(
             "web_ui",
-            "Web UI (crack in a browser, on this machine)",
+            "Web UI (mage in a browser, on this machine)",
             if self.web.is_some() {
                 "on".into()
             } else {
@@ -96,6 +119,16 @@ impl CrackView {
                 false,
             ));
         }
+        items.push(item(
+            "learning",
+            "Learn from sessions",
+            if self.ws.config.learning.unwrap_or(true) {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         if !cfg!(feature = "force-sandbox") {
             items.push(item(
                 "sandbox",
@@ -122,8 +155,10 @@ impl CrackView {
             i.category = Some(match i.id.as_str() {
                 "theme" | "font" => "Appearance".into(),
                 "web_ui" => "Access".into(),
+                "kanban" => "Appearance".into(),
+                "speak_replies" => "Voice".into(),
                 "effort" | "explorer_model" | "mode" | "server_compaction"
-                | "clear_tool_results" => "Agent".into(),
+                | "clear_tool_results" | "learning" => "Agent".into(),
                 _ => "Permissions".into(),
             });
         }
@@ -131,8 +166,26 @@ impl CrackView {
     }
 
     pub(super) fn settings_value_items(&self, cx: &App) -> Vec<PickerItem> {
+        match self.settings_target.clone() {
+            Some(key) => self.setting_choices(&key, cx),
+            None => Vec::new(),
+        }
+    }
+
+    /// What setting `key` can be set to, the current one marked.
+    pub(super) fn setting_choices(&self, key: &str, cx: &App) -> Vec<PickerItem> {
         let choice = |id: &str, title: &str, current: bool| item(id, title, String::new(), current);
-        match self.settings_target.as_deref() {
+        match Some(key) {
+            Some("effort") => self.effort_items(),
+            Some("agent") => self.agent_items(),
+            // The models of connected providers (Providers connects more).
+            Some("model") => self
+                .model_items()
+                .into_iter()
+                .filter(|m| {
+                    m.category.as_deref() != Some("Recent") && !m.id.starts_with("connect:")
+                })
+                .collect(),
             Some("theme") => {
                 let current = theme::theme_name();
                 [
@@ -144,6 +197,19 @@ impl CrackView {
                 .map(|(id, title)| choice(&id, &title, current == id))
                 .collect()
             }
+            Some("speak_replies") => {
+                let on = crate::state::State::load().speak_replies.unwrap_or(false);
+                vec![choice("off", "Off", !on), choice("on", "On", on)]
+            }
+            #[cfg(feature = "kanban")]
+            Some("kanban") => vec![
+                choice("off", "Off", !self.kanban_bar()),
+                choice(
+                    "on",
+                    "On: a left bar with mage and the kanban",
+                    self.kanban_bar(),
+                ),
+            ],
             #[cfg(feature = "web-ui")]
             Some("web_ui") => vec![
                 choice("off", "Off", self.web.is_none()),
@@ -165,6 +231,24 @@ impl CrackView {
                         "System monospace",
                         current.as_ref() == "monospace",
                     )))
+                    .collect()
+            }
+            Some(key @ ("learning_skill_steps" | "learning_memory_turns")) => {
+                let config = &self.ws.config;
+                let now = if key == "learning_skill_steps" {
+                    config.learning_skill_steps
+                } else {
+                    config.learning_memory_turns
+                }
+                .unwrap_or(10);
+                let unit = if key == "learning_skill_steps" {
+                    "requests"
+                } else {
+                    "messages"
+                };
+                [5, 10, 20, 50]
+                    .iter()
+                    .map(|n| choice(&n.to_string(), &format!("{n} {unit}"), *n == now))
                     .collect()
             }
             Some("mode") => {
@@ -234,19 +318,21 @@ impl CrackView {
         }
     }
 
-    /// Enter on a setting: open its choices (or toggle it).
-    pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match id {
-            "effort" => self.open_picker(PickerKind::Effort, window, cx),
-            "sandbox" => {
-                self.toggle_sandbox(false, cx);
-                self.open_picker(PickerKind::Settings, window, cx);
+    /// Settings that are flipped rather than chosen from a list.
+    pub(super) fn toggle_setting(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "sandbox" => self.toggle_sandbox(false, cx),
+            "network" => self.toggle_sandbox(true, cx),
+            "learning" => {
+                // On unless turned off (see crate::learn::Settings::from_config).
+                let on = !self.ws.config.learning.unwrap_or(true);
+                self.ws.config.learning = Some(on);
+                match crate::config::set_user_top_value(key, on.into()) {
+                    Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                }
             }
-            "network" => {
-                self.toggle_sandbox(true, cx);
-                self.open_picker(PickerKind::Settings, window, cx);
-            }
-            key @ ("server_compaction" | "clear_tool_results") => {
+            "server_compaction" | "clear_tool_results" => {
                 let config = &mut self.ws.config;
                 let slot = if key == "server_compaction" {
                     &mut config.server_compaction
@@ -259,6 +345,18 @@ impl CrackView {
                     Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Enter on a setting: open its choices (or toggle it).
+    pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "effort" => self.open_picker(PickerKind::Effort, window, cx),
+            "sandbox" | "network" | "server_compaction" | "clear_tool_results" | "learning" => {
+                self.toggle_setting(id, cx);
                 self.open_picker(PickerKind::Settings, window, cx);
             }
             other => {
@@ -277,11 +375,69 @@ impl CrackView {
         let Some(key) = self.settings_target.take() else {
             return;
         };
-        match key.as_str() {
+        self.set_setting(&key, value, window, cx);
+        self.open_picker(PickerKind::Settings, window, cx);
+    }
+
+    /// Sets `key` to `value` (one of its [`setting_choices`](Self::setting_choices)).
+    pub(super) fn set_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            "effort" => {
+                if let Some(effort) = crate::providers::Effort::parse(value) {
+                    self.set_effort(effort, cx);
+                }
+            }
+            "learning_skill_steps" | "learning_memory_turns" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    if key == "learning_skill_steps" {
+                        self.ws.config.learning_skill_steps = Some(n);
+                    } else {
+                        self.ws.config.learning_memory_turns = Some(n);
+                    }
+                    match crate::config::set_user_top_value(key, i64::from(n).into()) {
+                        Ok(path) => {
+                            self.show_toast(format!("Saved to {}", path.display()), false, cx)
+                        }
+                        Err(error) => {
+                            self.show_toast(format!("Couldn't save: {error:#}"), true, cx)
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            "agent" => {
+                if let Some(agent) = crate::tools::Agent::parse(value) {
+                    self.selection.agent = agent;
+                }
+            }
+            "model" => self.set_model(value.to_owned(), cx),
             "theme" => {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
+            }
+            "speak_replies" => {
+                let on = value == "on";
+                crate::state::State::update(|s| s.speak_replies = Some(on));
+                if !on {
+                    self.stop_speaking();
+                }
+                cx.notify();
+            }
+            #[cfg(feature = "kanban")]
+            "kanban" => {
+                let on = value == "on";
+                crate::state::State::update(|s| s.kanban = Some(on));
+                if !on {
+                    self.show_kanban(false, window, cx);
+                }
+                cx.notify();
             }
             #[cfg(feature = "web-ui")]
             "web_ui" => {
@@ -331,6 +487,7 @@ impl CrackView {
             }
             _ => {}
         }
-        self.open_picker(PickerKind::Settings, window, cx);
+        let _ = window;
+        cx.notify();
     }
 }

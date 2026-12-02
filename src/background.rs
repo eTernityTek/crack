@@ -2,9 +2,13 @@
 //! returns at once; `bash_output` reads what it printed since the last look and
 //! `kill_shell` stops it. Dev servers, watchers and long builds run this way.
 //!
+//! A foreground `bash` command still running at its timeout is adopted here too
+//! ([`adopt`]) rather than killed: small models run servers in the foreground, kill
+//! them at the timeout, and start them again, never seeing that they worked.
+//!
 //! Output goes to a log file in the data folder. Each command runs in its own process
 //! group, recorded for crash cleanup like foreground commands, and is stopped when its
-//! session's tab closes, when a headless run ends and when crack exits.
+//! session's tab closes, when a headless run ends and when mage exits.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -64,7 +68,7 @@ pub fn start(
         .stdin(std::process::Stdio::null())
         .stdout(file)
         .stderr(err)
-        .env("CRACK", "1")
+        .env("MAGE", "1")
         .env("PATH", path_env)
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat");
@@ -101,6 +105,98 @@ pub fn start(
         }
     });
     Ok(id)
+}
+
+/// Where a foreground command's output goes: memory while `bash` waits for it, then
+/// its background log once [`adopt`]ed.
+pub enum Sink {
+    Memory(Vec<u8>),
+    File(std::fs::File),
+}
+
+pub type SharedSink = std::sync::Arc<Mutex<Sink>>;
+
+/// Copies `reader` into `sink` until it closes.
+pub async fn pump(mut reader: impl tokio::io::AsyncRead + Unpin, sink: SharedSink) {
+    use std::io::Write;
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = reader.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        match &mut *sink.lock().unwrap_or_else(|e| e.into_inner()) {
+            Sink::Memory(bytes) => bytes.extend_from_slice(&buf[..n]),
+            Sink::File(file) => {
+                let _ = file.write_all(&buf[..n]);
+            }
+        }
+    }
+}
+
+/// What a sink holds in memory (empty once it writes to a file).
+pub fn drain(sink: &SharedSink) -> Vec<u8> {
+    match &mut *sink.lock().unwrap_or_else(|e| e.into_inner()) {
+        Sink::Memory(bytes) => std::mem::take(bytes),
+        Sink::File(_) => Vec::new(),
+    }
+}
+
+/// Takes over a running foreground command: its output so far (`sinks`, stdout then
+/// stderr) goes into a new log and the rest follows it there. Its process group must
+/// already be tracked for crash cleanup; it's untracked when the command ends. Returns
+/// the shell id and the output so far.
+pub fn adopt(
+    mut child: tokio::process::Child,
+    sinks: &[&SharedSink],
+    command: &str,
+    session: &str,
+) -> anyhow::Result<(String, String)> {
+    use std::io::Write;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("bg{n}");
+    let dir = crate::config::data_dir().join("background");
+    std::fs::create_dir_all(&dir)?;
+    let log = dir.join(format!("{}-{id}.log", std::process::id()));
+    let mut file = std::fs::File::create(&log)?;
+    let mut so_far = Vec::new();
+    for sink in sinks {
+        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+        if let Sink::Memory(bytes) = &*guard {
+            so_far.extend_from_slice(bytes);
+        }
+        *guard = Sink::File(file.try_clone()?);
+    }
+    file.write_all(&so_far)?;
+    let pgid = child.id();
+    shells().insert(
+        id.clone(),
+        Shell {
+            id: id.clone(),
+            session: session.to_owned(),
+            command: command.to_owned(),
+            log,
+            pgid,
+            started: Instant::now(),
+            status: Status::Running,
+            // The model gets this output with the bash result.
+            read: so_far.len() as u64,
+            reported: false,
+        },
+    );
+    let watch = id.clone();
+    tokio::spawn(async move {
+        let status = child.wait().await.ok().and_then(|s| s.code());
+        if let Some(pgid) = pgid {
+            crate::recovery::untrack_group(pgid);
+        }
+        if let Some(shell) = shells().get_mut(&watch)
+            && shell.status == Status::Running
+        {
+            shell.status = Status::Exited(status);
+        }
+    });
+    Ok((id, String::from_utf8_lossy(&so_far).into_owned()))
 }
 
 fn describe(status: &Status) -> String {
@@ -188,7 +284,7 @@ pub fn kill_session(session: &str) {
     }
 }
 
-/// Stops every background shell (crack is exiting). Immediate SIGKILL: there's no
+/// Stops every background shell (mage is exiting). Immediate SIGKILL: there's no
 /// later moment to wait for.
 pub fn kill_all() {
     for shell in shells().values_mut() {

@@ -69,7 +69,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: crack-${{ matrix.flavor }}-${{ matrix.arch }}
+          name: mage-${{ matrix.flavor }}-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.AppImage
@@ -113,38 +113,38 @@ jobs:
       - name: Package
         run: |
           version=$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml)
-          name="crack-$version-default-${{ matrix.name }}"
+          name="mage-$version-default-${{ matrix.name }}"
           mkdir -p "dist/$name"
           cargo about generate about.hbs -o "dist/$name/THIRD-PARTY-NOTICES"
           cp LICENSE README.md "dist/$name/"
           if [ "${{ runner.os }}" = Windows ]; then
-            cp target/release/crack.exe "dist/$name/"
+            cp target/release/mage.exe "dist/$name/"
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
           else
-            cp target/release/crack "dist/$name/"
+            cp target/release/mage "dist/$name/"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
           fi
           if [ "${{ runner.os }}" = macOS ]; then
-            # A Crack.app with the icon, alongside the plain archive (which self-update uses).
-            app="dist/app/Crack.app"
-            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist/app/crack.iconset
-            cp target/release/crack "$app/Contents/MacOS/crack"
+            # A MAGE.app with the icon, alongside the plain archive (which self-update uses).
+            app="dist/app/MAGE.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist/app/mage.iconset
+            cp target/release/mage "$app/Contents/MacOS/mage"
             for size in 16 32 128 256 512; do
-              sips -z $size $size assets/icon-512.png --out "dist/app/crack.iconset/icon_${size}x${size}.png" >/dev/null
+              sips -z $size $size assets/icon-512.png --out "dist/app/mage.iconset/icon_${size}x${size}.png" >/dev/null
               double=$((size * 2))
               if [ $double -le 512 ]; then
-                sips -z $double $double assets/icon-512.png --out "dist/app/crack.iconset/icon_${size}x${size}@2x.png" >/dev/null
+                sips -z $double $double assets/icon-512.png --out "dist/app/mage.iconset/icon_${size}x${size}@2x.png" >/dev/null
               fi
             done
-            iconutil -c icns dist/app/crack.iconset -o "$app/Contents/Resources/crack.icns"
+            iconutil -c icns dist/app/mage.iconset -o "$app/Contents/Resources/mage.icns"
             sed "s/@VERSION@/$version/g" packaging/Info.plist > "$app/Contents/Info.plist"
-            (cd dist/app && ditto -c -k --keepParent Crack.app "../$name-app.zip")
+            (cd dist/app && ditto -c -k --keepParent MAGE.app "../$name-app.zip")
             rm -rf dist/app
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: crack-default-${{ matrix.name }}
+          name: mage-default-${{ matrix.name }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -157,6 +157,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      # The release's description is its section of CHANGELOG.md, from its heading to
+      # the next one, so the release page lists what changed.
+      - name: Release notes
+        run: |
+          awk -v tag="$GITHUB_REF_NAME" -f packaging/release-notes.awk CHANGELOG.md > $RUNNER_TEMP/notes.md
+          grep -q . $RUNNER_TEMP/notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -165,8 +174,8 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum *.tar.gz *.AppImage *.zip > SHA256SUMS
 
-      # crack update only installs releases whose SHA256SUMS is signed with this key
-      # (its public half is built into crack). Add the secret key as the repository
+      # mage update only installs releases whose SHA256SUMS is signed with this key
+      # (its public half is built into mage). Add the secret key as the repository
       # secret MINISIGN_SECRET_KEY.
       - name: Sign the checksums
         env:
@@ -175,7 +184,7 @@ jobs:
           test -n "$MINISIGN_SECRET_KEY" || { echo "MINISIGN_SECRET_KEY isn't set" >&2; exit 1; }
           sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
           printf '%s\n' "$MINISIGN_SECRET_KEY" > $RUNNER_TEMP/minisign.key
-          minisign -S -s $RUNNER_TEMP/minisign.key -m dist/SHA256SUMS -t "crack ${GITHUB_REF_NAME}"
+          minisign -S -s $RUNNER_TEMP/minisign.key -m dist/SHA256SUMS -t "mage ${GITHUB_REF_NAME}"
           rm $RUNNER_TEMP/minisign.key
 
       - uses: softprops/action-gh-release@v2
@@ -187,4 +196,4 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.minisig
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md

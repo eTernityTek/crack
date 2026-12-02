@@ -1,4 +1,4 @@
-//! Goal mode: `/goal <objective>` (or `crack run --goal`) keeps the agent working until
+//! Goal mode: `/goal <objective>` (or `mage run --goal`) keeps the agent working until
 //! the objective is met. After each turn a judge (the provider's small model, as for
 //! titles) reads the objective and the latest turn and says whether it's done; if not,
 //! its instruction starts the next turn. A turn cap keeps it from running forever.
@@ -147,7 +147,7 @@ pub async fn judge(
         "<goal>\n{objective}\n</goal>\n\n<latest_turn>\n{}\n</latest_turn>",
         latest_turn(history, 12_000)
     ))];
-    let http = reqwest::Client::new();
+    let http = crate::workspace::http_client().unwrap_or_default();
     let mut sink = |_| {};
     let completion = endpoint
         .complete(

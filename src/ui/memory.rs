@@ -1,11 +1,11 @@
-//! The Memory panel: view, review, pin, edit and delete what crack remembers about
+//! The Memory panel: view, review, pin, edit and delete what mage remembers about
 //! this project, and review the skills it learned; `/remember`; and exporting to
-//! `.crack/MEMORY.md`.
+//! `.mage/MEMORY.md`.
 
 use gpui::*;
 
 use super::picker::{PickerItem, PickerKind};
-use super::view::CrackView;
+use super::view::MageView;
 
 fn item(
     id: String,
@@ -24,12 +24,12 @@ fn item(
     }
 }
 
-impl CrackView {
+impl MageView {
     fn project(&self) -> String {
         crate::memory::project_key(&self.ws.cwd)
     }
 
-    /// Skills crack learned or changed, for this project and the user's own.
+    /// Skills mage learned or changed, for this project and the user's own.
     fn learned_skills(&self) -> Vec<crate::learn::Learned> {
         crate::learn::log()
             .learned(&crate::learn::skill_roots(&self.ws.cwd))
@@ -43,7 +43,7 @@ impl CrackView {
                 let mut notes = vec![match s.created_by.as_str() {
                     "review" => "learned in the background".to_owned(),
                     "agent" => "written in a turn".to_owned(),
-                    _ => "changed by crack".to_owned(),
+                    _ => "changed by mage".to_owned(),
                 }];
                 if s.patches > 0 {
                     notes.push(format!(
@@ -369,14 +369,14 @@ impl CrackView {
         }
     }
 
-    /// Writes `.crack/MEMORY.md` for the team to review and commit.
+    /// Writes `.mage/MEMORY.md` for the team to review and commit.
     pub(super) fn export_memory(&mut self, cx: &mut Context<Self>) {
         let root = crate::context::project_root(&self.ws.cwd);
-        let path = root.join(".crack/MEMORY.md");
+        let path = root.join(".mage/MEMORY.md");
         let result = crate::memory::get()
             .export(&self.project())
             .and_then(|text| {
-                std::fs::create_dir_all(root.join(".crack"))?;
+                std::fs::create_dir_all(root.join(".mage"))?;
                 std::fs::write(&path, text)?;
                 Ok(())
             });

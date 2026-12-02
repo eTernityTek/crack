@@ -128,7 +128,7 @@ fn load_grammars() -> HashMap<&'static str, Grammar> {
             Ok(query) => {
                 grammars.insert(key, Grammar { language, query });
             }
-            Err(error) => eprintln!("crack: tags query for {key} didn't compile: {error}"),
+            Err(error) => eprintln!("mage: tags query for {key} didn't compile: {error}"),
         }
     }
     grammars
@@ -210,7 +210,7 @@ const MAX_FILE: u64 = 1_000_000;
 
 impl Index {
     pub fn open(root: &Path) -> anyhow::Result<Index> {
-        Self::open_at(root, &crate::config::data_dir().join("crack.db"))
+        Self::open_at(root, &crate::config::data_dir().join("mage.db"))
     }
 
     pub fn open_at(root: &Path, db: &Path) -> anyhow::Result<Index> {
@@ -572,7 +572,7 @@ mod tests {
         );
         assert_eq!(symbols.iter().filter(|s| s.name == "norm").count(), 1);
 
-        let root = std::env::temp_dir().join(format!("crack-index-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("mage-index-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/main.rs"), source).unwrap();
         let index = Index::open_at(&root, &root.join("test.db")).unwrap();

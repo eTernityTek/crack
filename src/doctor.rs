@@ -1,4 +1,4 @@
-//! `crack doctor`: checks everything crack depends on and says what to fix.
+//! `mage doctor`: checks everything mage depends on and says what to fix.
 
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
         warnings: 0,
     };
     println!(
-        "crack {} ({} build)",
+        "mage {} ({} build)",
         env!("CARGO_PKG_VERSION"),
         crate::providers::registry::build_flavor()
     );
@@ -65,7 +65,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
         .map(|p| p.id.as_str())
         .collect();
     if available.is_empty() {
-        r.fail("providers", "none configured: set an API key (e.g. ANTHROPIC_API_KEY) or run crack and press ctrl-x p");
+        r.fail("providers", "none configured: set an API key (e.g. ANTHROPIC_API_KEY) or run mage and open Settings (ctrl-,) \u{2192} Providers");
     } else {
         r.ok("providers", available.join(", "));
     }
@@ -98,7 +98,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
             match (caps.context, caps.input_price) {
                 (Some(window), Some(_)) => r.ok("model limits", format!("{} token window, priced", crate::ui::render::thousands(window))),
                 (Some(window), None) => r.ok("model limits", format!("{} token window; no price, so costs aren't tracked", crate::ui::render::thousands(window))),
-                (None, _) => r.warn("model limits", "unknown context window, so crack can't compact in time; set [models.\"provider/model\"] context = N"),
+                (None, _) => r.warn("model limits", "unknown context window, so mage can't compact in time; set [models.\"provider/model\"] context = N"),
             }
         }
         None => r.fail("default model", "none: pick one with -m provider/model"),
@@ -154,7 +154,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
             r.fail(
                 "sandbox",
                 format!(
-                    "{} couldn't run a command; turn it off in ctrl-p or check user namespaces",
+                    "{} couldn't run a command; turn it off in Settings (ctrl-,) \u{2192} Sandbox or check user namespaces",
                     sandbox.backend()
                 ),
             );
@@ -166,7 +166,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
         r.warn(
             "hooks",
             format!(
-                "{} project hook(s) not trusted yet: crack hooks trust",
+                "{} project hook(s) not trusted yet: mage hooks trust",
                 untrusted.len()
             ),
         );
@@ -184,14 +184,14 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
         Some(path) => r.ok("ripgrep", path.display().to_string()),
         None => r.ok(
             "ripgrep",
-            "built in (rg isn't installed; crack provides one)",
+            "built in (rg isn't installed; mage provides one)",
         ),
     }
     match font() {
         Some(font) => r.ok("font", font),
         None => r.warn(
             "font",
-            "no preferred monospace font found; install JetBrains Mono or set CRACK_FONT",
+            "no preferred monospace font found; install JetBrains Mono or set MAGE_FONT",
         ),
     }
 
@@ -223,7 +223,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
                 }
                 crate::mcp::Status::NeedsAuth => r.warn(
                     &server.name,
-                    format!("needs sign-in: crack mcp login {}", server.name),
+                    format!("needs sign-in: mage mcp login {}", server.name),
                 ),
                 crate::mcp::Status::Failed(why) => r.fail(&server.name, why),
                 other => r.warn(&server.name, format!("{other:?}")),
@@ -253,7 +253,7 @@ fn font() -> Option<String> {
         .output()
         .ok()?;
     let installed = String::from_utf8_lossy(&output.stdout).to_string();
-    let preferred = std::env::var("CRACK_FONT").ok();
+    let preferred = std::env::var("MAGE_FONT").ok();
     preferred
         .into_iter()
         .chain(

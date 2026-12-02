@@ -197,7 +197,7 @@ impl Client {
                         "window": {"workDoneProgress": true},
                         "experimental": {"serverStatusNotification": true}
                     },
-                    "clientInfo": {"name": "crack", "version": env!("CARGO_PKG_VERSION")}
+                    "clientInfo": {"name": "mage", "version": env!("CARGO_PKG_VERSION")}
                 }),
                 Duration::from_secs(60),
             )
@@ -992,7 +992,7 @@ mod tests {
 
     #[test]
     fn uris_and_edits() {
-        let dir = std::env::temp_dir().join(format!("crack lsp {}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage lsp {}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a é.rs");
         std::fs::write(&file, "fn old() {}\nfn main() { old(); }\n").unwrap();

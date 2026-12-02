@@ -5,7 +5,7 @@ use base64::Engine;
 use gpui::*;
 
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 
 /// Providers reject images over about 5 MB once encoded.
 const MAX_BYTES: usize = 3_750_000;
@@ -39,7 +39,7 @@ fn media_type_for_path(path: &std::path::Path) -> Option<&'static str> {
     )
 }
 
-impl CrackView {
+impl MageView {
     fn add_attachment(
         &mut self,
         name: String,

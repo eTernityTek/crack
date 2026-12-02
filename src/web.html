@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>crack</title>
+<title>mage</title>
 <style>
   :root {
     --bg: #15121E; --raised: #1F182C; --high: #2B243D; --border: #312A43; --selected: #4C3F73;
@@ -79,7 +79,7 @@
 <body>
 <div id="app">
   <aside id="side">
-    <header><b>crack</b><div id="project"></div></header>
+    <header><b>mage</b><div id="project"></div></header>
     <button id="new">+ New session</button>
     <nav id="sessions"></nav>
   </aside>
@@ -112,7 +112,7 @@ async function api(path, body) {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   };
   const response = await fetch(path, { credentials: "same-origin", ...options });
-  if (response.status === 401) { status("Not signed in: open the link crack printed."); throw new Error("401"); }
+  if (response.status === 401) { status("Not signed in: open the link mage printed."); throw new Error("401"); }
   if (!response.ok) throw new Error(await response.text());
   return response.status === 204 ? null : response.json();
 }
@@ -211,12 +211,12 @@ async function open(id) {
   if (id) {
     try {
       const session = await api("/api/sessions/" + encodeURIComponent(id));
-      document.title = session.title + " · crack";
+      document.title = session.title + " · mage";
       session.entries.forEach(renderEntry);
       transcript.scrollTop = transcript.scrollHeight;
     } catch (error) { status("Couldn't open the session: " + error.message); }
   } else {
-    document.title = "crack";
+    document.title = "mage";
   }
   refresh().catch(() => {});
   $("prompt").focus();

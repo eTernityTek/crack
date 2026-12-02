@@ -522,7 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_tool_writes_all_or_nothing() {
-        let dir = std::env::temp_dir().join(format!("crack-patch-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("src/app.rs"),

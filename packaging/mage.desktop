@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=crack
+Name=MAGE
 GenericName=Coding agent
-Comment=Coding agents, certified cracked.
-Exec=crack
-Icon=crack
+Comment=Magic is just advanced engineering.
+Exec=mage
+Icon=mage
 Terminal=false
 Categories=Development;IDE;
 Keywords=AI;agent;coding;LLM;
-StartupWMClass=crack
+StartupWMClass=mage

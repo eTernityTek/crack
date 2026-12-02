@@ -1,5 +1,5 @@
 {
-  description = "crack: a GPUI coding agent";
+  description = "mage: a GPUI coding agent";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -7,7 +7,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      crack = pkgs: args: pkgs.callPackage ./packaging/default.nix args;
+      mage = pkgs: args: pkgs.callPackage ./packaging/default.nix args;
     in
     {
       # nix build              all providers (the default)
@@ -16,26 +16,26 @@
       # nix build .#airgap     local and self-hosted servers only
       # nix build .#strict     no YOLO mode, sandbox always on
       packages = forAllSystems (pkgs: {
-        default = crack pkgs { };
-        no-china = crack pkgs {
+        default = mage pkgs { };
+        no-china = mage pkgs {
           flavor = "no-china";
           noDefaultFeatures = true;
-          features = [ "cloud" "intl" "yolo" "languages" ];
+          features = [ "cloud" "intl" "yolo" "languages" "kanban" ];
         };
-        us = crack pkgs {
+        us = mage pkgs {
           flavor = "us";
           noDefaultFeatures = true;
-          features = [ "cloud" "yolo" "languages" ];
+          features = [ "cloud" "yolo" "languages" "kanban" ];
         };
-        airgap = crack pkgs {
+        airgap = mage pkgs {
           flavor = "airgap";
           noDefaultFeatures = true;
-          features = [ "yolo" "languages" ];
+          features = [ "yolo" "languages" "kanban" ];
         };
-        strict = crack pkgs {
+        strict = mage pkgs {
           flavor = "strict";
           noDefaultFeatures = true;
-          features = [ "cloud" "china" "intl" "force-sandbox" "languages" ];
+          features = [ "cloud" "china" "intl" "force-sandbox" "languages" "kanban" ];
         };
       });
 

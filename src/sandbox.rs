@@ -1,7 +1,7 @@
 //! The built-in sandbox, with nothing to install: Landlock for files and a network
 //! namespace for the network (Linux 5.13+).
 //!
-//! crack runs itself as a helper, `crack __sandbox-exec [options] -- bash -c <cmd>`.
+//! mage runs itself as a helper, `mage __sandbox-exec [options] -- bash -c <cmd>`.
 //! The helper is a fresh single-threaded process, so it can safely lock itself down
 //! (no threads to deadlock after fork) before replacing itself with the command:
 //!
@@ -34,7 +34,7 @@ pub fn windows_available() -> bool {
     }
 }
 
-/// The argument that makes crack act as the sandbox helper.
+/// The argument that makes mage act as the sandbox helper.
 pub const HELPER: &str = "__sandbox-exec";
 
 /// Landlock works on this kernel.
@@ -150,7 +150,7 @@ fn run_locked_down(
 }
 
 fn fail(message: &str) -> ! {
-    eprintln!("crack sandbox: {message}");
+    eprintln!("mage sandbox: {message}");
     std::process::exit(126);
 }
 
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn hidden_paths_are_walked_around() {
-        let root = std::env::temp_dir().join(format!("crack-sandbox-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("mage-sandbox-{}", uuid::Uuid::new_v4()));
         for dir in ["a/secret", "a/open", "b"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -338,11 +338,11 @@ mod seatbelt_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_blocks_writes_outside_the_project() {
-        let root = std::env::temp_dir().join(format!("crack-sb-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mage-sb-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let outside = dirs::home_dir()
             .unwrap()
-            .join(format!(".crack-sb-test-{}", std::process::id()));
+            .join(format!(".mage-sb-test-{}", std::process::id()));
         let run = |command: &str| {
             let argv = seatbelt_command(command, std::slice::from_ref(&root), &[], false);
             std::process::Command::new(&argv[0])

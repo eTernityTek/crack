@@ -1,8 +1,8 @@
 //! Subagents: definitions in Claude Code's format, and choosing their models.
 //!
-//! A definition is markdown with frontmatter, in `.crack/agents/`, `.claude/agents/`
+//! A definition is markdown with frontmatter, in `.mage/agents/`, `.claude/agents/`
 //! (each from the working directory up to the project root) or
-//! `~/.config/crack/agents/`:
+//! `~/.config/mage/agents/`:
 //!
 //! ```markdown
 //! ---
@@ -98,7 +98,7 @@ fn parse(path: &Path) -> Option<AgentDef> {
     let tools = frontmatter_value(front, "tools").map(|t| {
         t.trim_matches(['[', ']'])
             .split(',')
-            .map(|s| crate::hooks::crack_tool_name(s.trim().trim_matches(['"', '\''])))
+            .map(|s| crate::hooks::mage_tool_name(s.trim().trim_matches(['"', '\''])))
             .filter(|s| !s.is_empty())
             .collect()
     });
@@ -119,7 +119,7 @@ pub fn discover(cwd: &Path) -> Vec<AgentDef> {
     let root = crate::context::project_root(cwd);
     let mut dirs = Vec::new();
     for dir in cwd.ancestors() {
-        dirs.push(dir.join(".crack/agents"));
+        dirs.push(dir.join(".mage/agents"));
         dirs.push(dir.join(".claude/agents"));
         if dir == root {
             break;
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn claude_code_definitions_load() {
-        let root = std::env::temp_dir().join(format!("crack-agents-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("mage-agents-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
         std::fs::write(

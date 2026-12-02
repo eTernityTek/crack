@@ -22,6 +22,6 @@ accepted = [
     "NCSA",
 ]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-# crack's own crate is MIT (LICENSE); list only what it depends on.
+# mage's own crate is MIT (LICENSE); list only what it depends on.
 ignore-build-dependencies = false
 ignore-dev-dependencies = true

@@ -3,7 +3,7 @@
 use gpui::*;
 
 use super::picker::{PickerItem, PickerKind};
-use super::view::CrackView;
+use super::view::MageView;
 use crate::checkpoint::{Checkpoint, Snapshots};
 use crate::providers::Message;
 use crate::session::Entry;
@@ -31,7 +31,7 @@ enum Scope {
     Files,
 }
 
-impl CrackView {
+impl MageView {
     fn snapshots(&self) -> Option<Snapshots> {
         Snapshots::open(
             &crate::context::project_root(&self.ws.cwd),
@@ -228,7 +228,7 @@ impl CrackView {
             let names: Vec<&str> = conflicts.iter().map(|(p, _)| p.as_str()).collect();
             self.show_toast(
                 format!(
-                    "Restored {restored}; left {} alone because they changed outside crack: {}",
+                    "Restored {restored}; left {} alone because they changed outside mage: {}",
                     conflicts.len(),
                     names.join(", ")
                 ),
@@ -240,7 +240,7 @@ impl CrackView {
                 .flat_map(|(_, d)| d.lines().map(|l| l.to_owned().into()))
                 .collect();
             self.diff_view = Some(DiffView {
-                title: "Changed outside crack since (not restored)".into(),
+                title: "Changed outside mage since (not restored)".into(),
                 lines,
                 scroll: ScrollHandle::new(),
             });
@@ -374,7 +374,7 @@ fn describe_files(files: &[String]) -> String {
     }
 }
 
-impl CrackView {
+impl MageView {
     pub(super) fn recover_items(&self) -> Vec<PickerItem> {
         let mut items = Vec::new();
         for (id, title) in &self.interrupted {
@@ -427,7 +427,7 @@ impl CrackView {
             },
         }
         self.submit_text(
-            "crack closed before you finished the last request. Check the current state first (files may be partly changed), then continue."
+            "mage closed before you finished the last request. Check the current state first (files may be partly changed), then continue."
                 .into(),
             window,
             cx,

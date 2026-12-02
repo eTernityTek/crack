@@ -333,7 +333,7 @@ impl OpenAiEndpoint {
             let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
                 (h ^ b as u64).wrapping_mul(0x100000001b3)
             });
-            body["prompt_cache_key"] = json!(format!("crack-{hash:016x}"));
+            body["prompt_cache_key"] = json!(format!("mage-{hash:016x}"));
         }
         // GPT-5: shorter prose between tool calls (OpenAI's own API takes the field).
         if family == Family::OpenAiReasoning && official_openai {

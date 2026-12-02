@@ -1,4 +1,4 @@
-//! `crack run`: one turn without a window, for scripts and CI pipelines.
+//! `mage run`: one turn without a window, for scripts and CI pipelines.
 //!
 //! Text mode streams the answer to stdout and tool activity to stderr. JSON mode
 //! writes one JSON event per line to stdout.
@@ -30,7 +30,7 @@ pub struct RunOptions {
     pub tools: Option<Vec<String>>,
     /// `last`, or a session id to continue.
     pub session: Option<String>,
-    /// Ask the program running crack about approvals, over stdin and stdout.
+    /// Ask the program running mage about approvals, over stdin and stdout.
     pub host_permissions: bool,
     /// Run the learning review after the turn, and wait for it.
     pub learn: bool,
@@ -41,7 +41,7 @@ pub struct RunOptions {
 }
 
 /// Reads the prompt from arguments and/or piped stdin. Piped input is appended to an
-/// argument prompt, so `git diff | crack run "review this"` works.
+/// argument prompt, so `git diff | mage run "review this"` works.
 ///
 /// With no prompt arguments, or a `-` among them, stdin is read to the end. With a
 /// prompt, stdin is only read if data (or EOF) shows up within a second: CI runners
@@ -140,7 +140,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
             Some((text, name)) => (options.prompt.clone(), text, Some(name)),
             None => (options.prompt.clone(), options.prompt.clone(), None),
         };
-        // A session whose last turn never finished (crack was killed) is repaired first.
+        // A session whose last turn never finished (mage was killed) is repaired first.
         if crate::recovery::interrupted(&crate::memory::project_key(&workspace.cwd))
             .contains(&session.id)
         {
@@ -183,7 +183,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         let untrusted = config.hooks.untrusted();
         if !untrusted.is_empty() {
             eprintln!(
-                "warning: this project defines hooks that won't run until trusted ({}); run `crack hooks trust`",
+                "warning: this project defines hooks that won't run until trusted ({}); run `mage hooks trust`",
                 untrusted.join("; ")
             );
         }
@@ -340,7 +340,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                     failed = true;
                     let _ = cancel_tx.send(true);
                     eprintln!(
-                        "crack: stopped: this run has cost ${spent:.2}, over --max-cost ${max:.2}"
+                        "mage: stopped: this run has cost ${spent:.2}, over --max-cost ${max:.2}"
                     );
                 }
             }
@@ -390,6 +390,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                         AgentEvent::Checkpoint { files, .. } => {
                             json!({"type": "files_changed", "files": files.iter().map(|(s, p)| json!({"status": s.to_string(), "path": p})).collect::<Vec<_>>()})
                         }
+                        AgentEvent::Compacting => json!({"type": "compacting"}),
                         AgentEvent::Compacted { before, .. } => {
                             json!({"type": "compacted", "tokens_before": before, "tokens_after": session.context_tokens})
                         }
@@ -482,7 +483,6 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         if let Err(error) = session.save() {
             eprintln!("warning: could not save the session: {error}");
         }
-        #[cfg(feature = "cloud")]
         crate::browser::shut_down();
         for error in crate::store::get().flush() {
             eprintln!("warning: could not save the session: {error}");
@@ -531,7 +531,7 @@ fn stdin_ready(_timeout: std::time::Duration) -> bool {
     true
 }
 
-/// `--permission-prompt stdio`: approvals go to the program running crack. Each one is
+/// `--permission-prompt stdio`: approvals go to the program running mage. Each one is
 /// written to stdout as a line of JSON,
 /// `{"type":"permission_request","id":"p1","tool":…,"input":…,"reason":…,"suggestion":…}`,
 /// and answered with a line on stdin,
@@ -552,7 +552,7 @@ fn host_approvals() -> tokio::sync::mpsc::UnboundedSender<agent::ApprovalRequest
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
-                eprintln!("crack: ignoring a line on stdin that isn't JSON");
+                eprintln!("mage: ignoring a line on stdin that isn't JSON");
                 continue;
             };
             if reply["type"] != "permission_response" {
@@ -565,7 +565,7 @@ fn host_approvals() -> tokio::sync::mpsc::UnboundedSender<agent::ApprovalRequest
                 .as_mut()
                 .and_then(|p| p.remove(id));
             let Some(request) = request else {
-                eprintln!("crack: no permission request '{id}' is waiting");
+                eprintln!("mage: no permission request '{id}' is waiting");
                 continue;
             };
             let message = reply["message"].as_str().map(str::to_owned);

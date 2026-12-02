@@ -40,7 +40,7 @@ pub fn spawn_if_first(config: &TurnConfig, history: &[Message], events: &Events,
     let events = events.clone();
     let session = session.to_owned();
     let project = config.policy.root.display().to_string();
-    let http = reqwest::Client::new();
+    let http = crate::workspace::http_client().unwrap_or_default();
     crate::runtime::spawn(async move {
         match generate(&endpoint, &model, &http, &request).await {
             Ok((title, usage)) => {

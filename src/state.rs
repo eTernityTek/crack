@@ -13,7 +13,7 @@ pub struct State {
     pub window_maximized: bool,
     /// Last chosen reasoning effort.
     pub effort: Option<Effort>,
-    /// Sandbox shell commands (ctrl-p toggle); `None` means the default (on).
+    /// Sandbox shell commands (Settings → Sandbox); `None` means the default (on).
     pub sandbox: Option<bool>,
     /// Let sandboxed commands use the network; `None` means the default (yes).
     pub sandbox_network: Option<bool>,
@@ -29,6 +29,15 @@ pub struct State {
     /// Chosen in Settings: serve the web UI while the window is open.
     #[serde(default)]
     pub web_ui: Option<bool>,
+    /// Chosen in Settings: the left bar that switches between mage and the kanban.
+    #[serde(default)]
+    pub kanban: Option<bool>,
+    /// Chosen in Settings: read every answer aloud.
+    #[serde(default)]
+    pub speak_replies: Option<bool>,
+    /// The model last picked (`provider/model`): new tabs and the next start use it.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

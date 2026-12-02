@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs crack's coding evals: each task copies a fixture repo to a temporary folder,
-# asks crack (headless) to do the task, then checks the result with the fixture's own
+# Runs mage's coding evals: each task copies a fixture repo to a temporary folder,
+# asks mage (headless) to do the task, then checks the result with the fixture's own
 # tests. Results are appended to evals/results/<date>.jsonl and summarized.
 #
 #   evals/run.sh                              # all tasks against the built-in mock
 #   evals/run.sh --model anthropic/claude-sonnet-5-5 --max-cost 2
 #   evals/run.sh --task rename-across-files --keep
 #
-# Needs: jq, git, cargo (rustup), and a built crack (`cargo build`; CRACK_BIN overrides).
+# Needs: jq, git, cargo (rustup), and a built mage (`cargo build`; MAGE_BIN overrides).
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,12 +26,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-crack="${CRACK_BIN:-$root/target/debug/crack}"
-[ -x "$crack" ] || { echo "no crack binary at $crack (run cargo build)" >&2; exit 2; }
+mage="${MAGE_BIN:-$root/target/debug/mage}"
+[ -x "$mage" ] || { echo "no mage binary at $mage (run cargo build)" >&2; exit 2; }
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/crack-eval.XXXXXX")"
-export CRACK_DATA_DIR="$work/data"
+work="$(mktemp -d "${TMPDIR:-/tmp}/mage-eval.XXXXXX")"
+export MAGE_DATA_DIR="$work/data"
 mock_pid=""
 cleanup() {
     [ -n "$mock_pid" ] && kill "$mock_pid" 2>/dev/null
@@ -48,9 +48,9 @@ if [ "$model" = "custom/mock" ]; then
     addr="${EVAL_MOCK_ADDR:-127.0.0.1:8975}"
     MOCK_ADDR="$addr" "$mock_bin" >/dev/null 2>&1 &
     mock_pid=$!
-    export CRACK_BASE_URL="http://$addr/v1"
-    export CRACK_CONFIG_DIR="$work/config"
-    mkdir -p "$CRACK_CONFIG_DIR"
+    export MAGE_BASE_URL="http://$addr/v1"
+    export MAGE_CONFIG_DIR="$work/config"
+    mkdir -p "$MAGE_CONFIG_DIR"
     sleep 0.3
 fi
 
@@ -97,14 +97,14 @@ for i in $(seq 0 $((count - 1))); do
     # Per-task settings (e.g. a small context window), with MODEL standing for the model.
     config=$(jq -r '.config // empty' <<<"$task")
     if [ -n "$config" ]; then
-        mkdir -p "$dir/.crack"
-        printf '%s\n' "${config//MODEL/$model}" >"$dir/.crack/config.toml"
+        mkdir -p "$dir/.mage"
+        printf '%s\n' "${config//MODEL/$model}" >"$dir/.mage/config.toml"
     fi
     (cd "$dir" && git init -q && git add -A && git -c user.name=eval -c user.email=eval@localhost commit -qm fixture)
 
     start=$(date +%s.%N)
     out="$work/$name.json"
-    timeout "${EVAL_TIMEOUT:-900}" "$crack" -C "$dir" run -m "$model" --format json \
+    timeout "${EVAL_TIMEOUT:-900}" "$mage" -C "$dir" run -m "$model" --format json \
         --permission-mode accept-edits --max-steps "$steps" "$prompt" </dev/null >"$out" 2>"$work/$name.err"
     run_status=$?
     seconds=$(awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.1f", e - s }')
@@ -133,7 +133,7 @@ for i in $(seq 0 $((count - 1))); do
         --argjson trims "$trims" --argjson compactions "$compactions" \
         '{date: (now | todate), task: $task, model: $model, pass: $pass, seconds: $seconds,
           input_tokens: ($usage.input_tokens // 0), output_tokens: ($usage.output_tokens // 0),
-          cache_read_tokens: ($usage.cache_read_tokens // 0), cost: $cost, crack_exit: $exit,
+          cache_read_tokens: ($usage.cache_read_tokens // 0), cost: $cost, mage_exit: $exit,
           trims: $trims, compactions: $compactions}')
     echo "$line" >>"$results"
     ran+=("$line")
@@ -141,7 +141,7 @@ for i in $(seq 0 $((count - 1))); do
         "$(jq -r '"\(.input_tokens + .cache_read_tokens) in (\(.cache_read_tokens) cached), \(.trims) trims, \(.compactions) compactions"' <<<"$line")"
     if [ "$pass" = false ]; then
         echo "  check output (last lines):"; tail -5 "$work/$name.check" | sed 's/^/    /'
-        [ -s "$work/$name.err" ] && { echo "  crack stderr:"; tail -3 "$work/$name.err" | sed 's/^/    /'; }
+        [ -s "$work/$name.err" ] && { echo "  mage stderr:"; tail -3 "$work/$name.err" | sed 's/^/    /'; }
     fi
 done
 

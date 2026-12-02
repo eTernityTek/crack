@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn proposes_edits_like_the_edit_tool() {
-        let dir = std::env::temp_dir().join(format!("crack-review-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-review-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("f.txt"), OLD).unwrap();
         let edit = json!({"path": "f.txt", "old_string": "b\n", "new_string": "B\n"});

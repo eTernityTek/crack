@@ -1,4 +1,4 @@
-# The crack package: `nix build` (see flake.nix for the build types).
+# The mage package: `nix build` (see flake.nix for the build types).
 { lib
 , rustPlatform
 , pkg-config
@@ -42,7 +42,7 @@ let
   cargoToml = lib.importTOML ../Cargo.toml;
 in
 rustPlatform.buildRustPackage {
-  pname = "crack" + lib.optionalString (flavor != "default") "-${flavor}";
+  pname = "mage" + lib.optionalString (flavor != "default") "-${flavor}";
   version = cargoToml.package.version;
 
   src = lib.cleanSourceWith {
@@ -64,18 +64,18 @@ rustPlatform.buildRustPackage {
   doCheck = false;
 
   postInstall = ''
-    install -Dm644 packaging/crack.desktop $out/share/applications/crack.desktop
-    install -Dm644 assets/icon-512.png $out/share/icons/hicolor/512x512/apps/crack.png
-    install -Dm644 assets/icon-64.png $out/share/icons/hicolor/64x64/apps/crack.png
-    install -Dm644 assets/icon-512.png $out/share/pixmaps/crack.png
-    install -Dm644 LICENSE $out/share/licenses/crack/LICENSE
+    install -Dm644 packaging/mage.desktop $out/share/applications/mage.desktop
+    install -Dm644 assets/icon-512.png $out/share/icons/hicolor/512x512/apps/mage.png
+    install -Dm644 assets/icon-64.png $out/share/icons/hicolor/64x64/apps/mage.png
+    install -Dm644 assets/icon-512.png $out/share/pixmaps/mage.png
+    install -Dm644 LICENSE $out/share/licenses/mage/LICENSE
   '';
 
   # Libraries opened by name at runtime must be findable; shell commands get git,
   # ripgrep, bubblewrap (the sandbox fallback on kernels without Landlock) and ffmpeg
   # (playing generated videos).
   postFixup = ''
-    wrapProgram $out/bin/crack \
+    wrapProgram $out/bin/mage \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
       --suffix PATH : ${lib.makeBinPath [ git ripgrep bubblewrap ffmpeg ]}
   '';
@@ -84,7 +84,7 @@ rustPlatform.buildRustPackage {
     description = cargoToml.package.description;
     homepage = cargoToml.package.repository;
     license = lib.licenses.mit;
-    mainProgram = "crack";
+    mainProgram = "mage";
     platforms = lib.platforms.linux;
   };
 }

@@ -38,7 +38,6 @@ pub enum PickerKind {
     Agent,
     Session,
     Skill,
-    Command,
     Help,
     Mcp,
     Undo,

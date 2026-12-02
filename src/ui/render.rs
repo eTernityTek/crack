@@ -2,7 +2,7 @@
 
 use super::picker::PickerKind;
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 use super::*;
 use crate::context;
 use crate::providers::Effort;
@@ -67,7 +67,7 @@ fn tool_icon(name: &str) -> &'static str {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn model_label(&self) -> (String, String) {
         match self.selection.model.as_deref() {
             Some(model_ref) => {
@@ -92,7 +92,7 @@ impl CrackView {
         }
     }
 
-    /// The logo: the flexed arm and CRACK lettering. Up to 260px tall, smaller on
+    /// The logo: the M and the MAGE wordmark. Up to 260px tall, smaller on
     /// short windows so the prompt stays in view. The PNG is 2x for HiDPI screens.
     fn render_logo(&self, window: &Window) -> AnyElement {
         static LOGO: std::sync::LazyLock<std::sync::Arc<gpui::Image>> =
@@ -102,13 +102,13 @@ impl CrackView {
                     include_bytes!("../../assets/logo.png").to_vec(),
                 ))
             });
-        // The asset is 435x520.
+        // The asset is 701x520.
         // Smaller while the welcome needs the room.
         let share = if self.welcome { 0.16 } else { 0.32 };
         let height = (window.viewport_size().height * share).clamp(px(90.), px(260.));
         gpui::img(LOGO.clone())
             .h(height)
-            .w(height * (435. / 520.))
+            .w(height * (701. / 520.))
             .into_any_element()
     }
 
@@ -199,6 +199,36 @@ impl CrackView {
                         this.open_picker(PickerKind::Effort, window, cx)
                     })),
             );
+
+        // Talking: click to say a prompt (ctrl-x v); what the assistant is doing.
+        let listening = self.voice.listening.is_some();
+        meta = meta
+            .child(div().text_color(theme::muted()).child("·"))
+            .child(
+                div()
+                    .id("meta-voice")
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .text_color(if listening {
+                        theme::error()
+                    } else {
+                        theme::muted()
+                    })
+                    .child(if listening { "listening…" } else { "talk" })
+                    .on_click(cx.listener(|this, _, window, cx| this.listen(window, cx))),
+            );
+        if self.voice.assistant.is_some() {
+            meta = meta.child(
+                div()
+                    .id("meta-voice-on")
+                    .cursor_pointer()
+                    .text_color(theme::success())
+                    .child("voice on")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.voice_command("off", window, cx)),
+                    ),
+            );
+        }
 
         // The permission mode, when it isn't the normal one.
         match self.selection.mode {
@@ -329,7 +359,7 @@ impl CrackView {
                 .pb(px(6.))
                 .text_size(theme::SMALL_SIZE)
                 .child(div().text_color(theme::muted()).child(
-                    "Queued, sent when this turn ends (ctrl-enter on an empty prompt sends now)",
+                    "Queued, sent when this turn ends (ctrl-enter on an empty prompt sends it now)",
                 ));
             for (i, text) in self.queued.iter().enumerate() {
                 list = list.child(
@@ -450,14 +480,12 @@ impl CrackView {
                             key("tab", "agents")
                                 .on_click(cx.listener(|this, _, _, cx| this.cycle_agent(cx))),
                         )
-                        .child(key("ctrl+x p", "providers").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_providers(None, window, cx)
-                            }),
+                        .child(key("ctrl+,", "settings").on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings_page(window, cx)),
                         ))
-                        .child(key("ctrl+p", "commands").on_click(cx.listener(
-                            |this, _, window, cx| this.open_picker(PickerKind::Command, window, cx),
-                        ))),
+                        .child(key("ctrl+~", "terminal").on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                        )),
                 ),
         );
         let _ = window;
@@ -1494,7 +1522,11 @@ impl CrackView {
                     .flex()
                     .flex_col()
                     .text_color(theme::muted())
-                    .child(section("Git"))
+                    .child(section(if crate::hg::is_hg_repo(&self.ws.cwd) {
+                        "Mercurial"
+                    } else {
+                        "Git"
+                    }))
                     .child(line),
             );
         }
@@ -1681,7 +1713,16 @@ impl CrackView {
                         .gap(px(6.))
                         .child("sandbox")
                         .child(div().text_color(sandbox_color).child(sandbox_text)),
-                ),
+                )
+                .when(self.ws.config.shell.remote(), |d| {
+                    d.child(
+                        div().flex().flex_row().gap(px(6.)).child("shell").child(
+                            div()
+                                .text_color(theme::secondary())
+                                .child(self.ws.config.shell.summary()),
+                        ),
+                    )
+                }),
         );
 
         let servers = self.ws.mcp.snapshot();
@@ -1745,7 +1786,7 @@ impl CrackView {
     }
 }
 
-impl Render for CrackView {
+impl Render for MageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_window_title(window);
         self.window_active = window.is_window_active();
@@ -1776,11 +1817,6 @@ impl Render for CrackView {
             .font_family(theme::font())
             .text_size(theme::TEXT_SIZE)
             .line_height(theme::LINE_HEIGHT)
-            .on_action(
-                cx.listener(|this, _: &Providers, window, cx| {
-                    this.open_providers(None, window, cx)
-                }),
-            )
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.new_tab(window, cx);
             }))
@@ -1804,9 +1840,6 @@ impl Render for CrackView {
             .on_action(cx.listener(|this, _: &OpenRecent3, w, cx| this.open_recent(2, w, cx)))
             .on_action(cx.listener(|this, _: &OpenRecent4, w, cx| this.open_recent(3, w, cx)))
             .on_action(cx.listener(|this, _: &OpenRecent5, w, cx| this.open_recent(4, w, cx)))
-            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
-                this.open_picker(PickerKind::Command, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &ModelPicker, window, cx| {
                 this.open_picker(PickerKind::Model, window, cx)
             }))
@@ -1836,10 +1869,13 @@ impl Render for CrackView {
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &ShowDiff, _, cx| this.show_session_diff(cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_picker(PickerKind::Settings, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| {
+                    this.open_settings_page(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
+            .on_action(cx.listener(|this, _: &Listen, window, cx| this.listen(window, cx)))
             .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
             .on_action(cx.listener(|this, _: &super::StashPrompt, _, cx| this.stash_prompt("", cx)))
             .on_action(cx.listener(|this, _: &super::ToggleTerminal, window, cx| {
@@ -1865,15 +1901,25 @@ impl Render for CrackView {
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),
             )
             .child(self.render_title_bar(window, cx));
-        // Below the title bar: the conversation, and the sidebar beside it.
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_row()
-            .child(div().flex_1().min_w_0().h_full().child(main));
-        if sidebar {
-            body = body.child(self.render_sidebar(cx));
+        // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
+        // with the left bar when it's on.
+        let mut body = div().flex_1().min_h_0().flex().flex_row();
+        if self.kanban_bar() {
+            body = body.child(self.render_app_bar(cx));
+        }
+        #[cfg(feature = "kanban")]
+        let kanban = self.showing_kanban.then(|| self.kanban.clone()).flatten();
+        #[cfg(not(feature = "kanban"))]
+        let kanban: Option<()> = None;
+        match kanban {
+            #[cfg(feature = "kanban")]
+            Some(view) => body = body.child(div().flex_1().min_w_0().h_full().child(view)),
+            _ => {
+                body = body.child(div().flex_1().min_w_0().h_full().child(main));
+                if sidebar {
+                    body = body.child(self.render_sidebar(cx));
+                }
+            }
         }
         root = root.child(body);
         if self.terminal_open
@@ -1911,32 +1957,11 @@ impl Render for CrackView {
         if let Some(view) = &self.diff_view {
             root = root.child(self.render_diff_view(view, window, cx));
         }
-
-        if let Some((dialog, _)) = &self.providers {
-            root = root.child(
-                div()
-                    .id("providers-backdrop")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .bg(theme::backdrop())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .px(px(16.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_providers(window, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("providers-frame")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(dialog.clone()),
-                    ),
-            );
+        if let Some(stats) = &self.stats {
+            root = root.child(self.render_stats(stats, window, cx));
+        }
+        if self.settings_page.is_some() {
+            root = root.child(self.render_settings_page(window, cx));
         }
 
         if let Some((text, _, error)) = &self.toast {
@@ -1965,11 +1990,31 @@ impl Render for CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The line above the prompt while a turn runs: what the model is doing, for how
     /// long, and how to stop it.
     fn render_status_line(&self) -> Option<AnyElement> {
+        // /compact: the model writes a summary, a minute or more on a local model.
+        if self.running.is_none()
+            && let Some((started, _)) = &self.compacting
+        {
+            return Some(self.status_row(
+                "Compacting the conversation (the model is writing a summary)".to_owned(),
+                *started,
+                None,
+                "esc cancel",
+            ));
+        }
         let running = self.running.as_ref()?;
+        // The turn compacting by itself (the context filled up).
+        if let Some(since) = running.compacting {
+            return Some(self.status_row(
+                "Compacting the conversation (the model is writing a summary)".to_owned(),
+                running.started,
+                Some(since),
+                "esc interrupt",
+            ));
+        }
         let model = self
             .selection
             .model
@@ -1977,6 +2022,14 @@ impl CrackView {
             .map(|m| m.split_once('/').map_or(m, |(_, name)| name))
             .unwrap_or("the model")
             .to_owned();
+        let tool_running = matches!(
+            self.session.entries.last(),
+            Some(Entry::Tool {
+                state: ToolState::Pending | ToolState::Running,
+                ..
+            })
+        );
+        let step = running.step_started;
         let label = match self.session.entries.last() {
             Some(Entry::Thinking { done: false, .. }) => "Thinking".to_owned(),
             Some(Entry::Tool {
@@ -1994,9 +2047,26 @@ impl CrackView {
             _ => format!("Waiting for {model}"),
         };
         let started = running.started;
+        Some(self.status_row(
+            label,
+            started,
+            tool_running.then_some(step),
+            "esc interrupt",
+        ))
+    }
+
+    /// The status line: a spinner, `label` with the seconds since `started` (and since
+    /// `step`, the current tool, when given), and the Esc hint.
+    fn status_row(
+        &self,
+        label: String,
+        started: std::time::Instant,
+        step: Option<std::time::Instant>,
+        hint: &'static str,
+    ) -> AnyElement {
         let color = theme::agent_color(self.selection.agent);
         let armed = self.esc_armed.is_some();
-        Some(
+        {
             div()
                 .flex()
                 .flex_row()
@@ -2024,10 +2094,18 @@ impl CrackView {
                                     "status-clock",
                                     Animation::new(Duration::from_secs(1)).repeat(),
                                     move |el, _| {
-                                        el.child(format!(
-                                            "{label}… {}s",
-                                            started.elapsed().as_secs()
-                                        ))
+                                        // A tool shows its own time: a command that never
+                                        // returns is plain to see, not a quiet turn.
+                                        el.child(match step {
+                                            Some(step) => format!(
+                                                "{label}… {}s (turn {}s)",
+                                                step.elapsed().as_secs(),
+                                                started.elapsed().as_secs()
+                                            ),
+                                            None => {
+                                                format!("{label}… {}s", started.elapsed().as_secs())
+                                            }
+                                        })
                                     },
                                 ),
                         ),
@@ -2040,18 +2118,14 @@ impl CrackView {
                         } else {
                             theme::muted()
                         })
-                        .child(if armed {
-                            "esc again to interrupt"
-                        } else {
-                            "esc interrupt"
-                        }),
+                        .child(if armed { "esc again to stop" } else { hint }),
                 )
-                .into_any_element(),
-        )
+                .into_any_element()
+        }
     }
 }
 
-impl CrackView {
+impl MageView {
     /// "2 MCP" with a color: green when all are up, amber while connecting, red if any failed.
     fn mcp_summary(&self) -> Option<(String, Hsla)> {
         let servers = self.ws.mcp.snapshot();
@@ -2081,7 +2155,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// One tab per open session; click to switch, × or middle-click to close.
     /// The tabs, sized like a browser's: full width while they fit in `room`, then
     /// shrinking together (the active one keeps room for its close button), dropping
@@ -2205,7 +2279,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The approval card above the prompt: what the model wants to do, why it asks,
     /// and the four answers.
     /// The goal (and loop) this tab is working on, above the prompt.
@@ -2676,8 +2750,71 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The `/diff` viewer: a scrollable, colored unified diff over the transcript.
+    /// The left bar: mage, and the kanban, one above the other.
+    fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item =
+            |id: &'static str, image: std::sync::Arc<gpui::Image>, on: bool, tip: &'static str| {
+                div()
+                    .id(id)
+                    .w(px(36.))
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if on { theme::primary() } else { theme::bg() })
+                    .bg(if on {
+                        theme::raised_high()
+                    } else {
+                        theme::bg()
+                    })
+                    .hover(|d| d.bg(theme::raised_high()))
+                    .tooltip(move |_, cx| cx.new(|_| super::view::BarTip(tip.into())).into())
+                    .child(gpui::img(image).size(px(22.)))
+            };
+        let mut bar = div()
+            .w(px(44.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .pt(px(8.))
+            .bg(theme::raised())
+            .border_r_1()
+            .border_color(theme::border());
+        bar = bar.child(
+            item(
+                "bar-mage",
+                super::titlebar::icon(),
+                !self.showing_kanban,
+                "mage",
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                #[cfg(feature = "kanban")]
+                this.show_kanban(false, window, cx);
+                let _ = (this, window, cx);
+            })),
+        );
+        #[cfg(feature = "kanban")]
+        {
+            bar = bar.child(
+                item(
+                    "bar-kanban",
+                    super::kanban::icon(),
+                    self.showing_kanban,
+                    "Kanban (autokan)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_kanban(true, window, cx))),
+            );
+        }
+        bar
+    }
+
     fn render_diff_view(
         &self,
         view: &super::undo::DiffView,
@@ -2770,7 +2907,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The last few sessions above the prompt on the start screen; click one to resume it.
     fn render_recent(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sessions = self.recent_sessions();

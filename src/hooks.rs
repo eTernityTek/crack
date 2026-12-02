@@ -44,7 +44,7 @@ pub const EVENTS: &[&str] = &[
     "Notification",
 ];
 
-/// Claude Code events crack doesn't raise. Plugins often register them; they're skipped
+/// Claude Code events mage doesn't raise. Plugins often register them; they're skipped
 /// quietly instead of warned about.
 const IGNORED_EVENTS: &[&str] = &[
     "Setup",
@@ -229,7 +229,7 @@ impl Hooks {
                     continue;
                 }
                 eprintln!(
-                    "crack: unknown hook event '{event}' (known: {})",
+                    "mage: unknown hook event '{event}' (known: {})",
                     EVENTS.join(", ")
                 );
                 continue;
@@ -242,7 +242,7 @@ impl Hooks {
                     .and_then(|p| match regex::Regex::new(&matcher_regex(p)) {
                         Ok(r) => Some(r),
                         Err(error) => {
-                            eprintln!("crack: hook matcher '{p}' isn't a valid regex: {error}");
+                            eprintln!("mage: hook matcher '{p}' isn't a valid regex: {error}");
                             None
                         }
                     });
@@ -254,7 +254,7 @@ impl Hooks {
                 for h in flat.chain(m.hooks.iter().cloned()) {
                     let Some(action) = action_of(&h) else {
                         eprintln!(
-                            "crack: {event} hook of type '{}' is missing what it needs (or isn't a known type)",
+                            "mage: {event} hook of type '{}' is missing what it needs (or isn't a known type)",
                             h.kind.as_deref().unwrap_or("command")
                         );
                         continue;
@@ -317,7 +317,7 @@ impl Hooks {
     /// Runs the hooks for `event` (filtered by tool name for tool events) in parallel.
     pub async fn run(&self, event: &str, tool: Option<&str>, mut payload: Value) -> Outcome {
         let claude_tool = tool.map(claude_name);
-        let call_input = payload.get("tool_input").map(crack_input);
+        let call_input = payload.get("tool_input").map(mage_input);
         let root = crate::context::project_root(&self.cwd);
         let selected: Vec<&Hook> = self
             .hooks
@@ -595,9 +595,9 @@ async fn run_command(
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(cwd)
-        .env("CRACK_PROJECT_DIR", cwd)
+        .env("MAGE_PROJECT_DIR", cwd)
         .env("CLAUDE_PROJECT_DIR", cwd)
-        .env("CRACK", "1")
+        .env("MAGE", "1")
         .envs(hook.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -804,7 +804,7 @@ pub fn fire(
     }
 }
 
-/// Claude Code's name for a crack tool, for matchers and `tool_name`.
+/// Claude Code's name for a mage tool, for matchers and `tool_name`.
 pub fn claude_name(tool: &str) -> String {
     match tool {
         "bash" => "Bash".into(),
@@ -822,8 +822,8 @@ pub fn claude_name(tool: &str) -> String {
     }
 }
 
-/// crack's name for a tool written Claude Code's way (`Read` → `read`), for agent files.
-pub fn crack_tool_name(name: &str) -> String {
+/// mage's name for a tool written Claude Code's way (`Read` → `read`), for agent files.
+pub fn mage_tool_name(name: &str) -> String {
     match name {
         "LS" => "list".into(),
         "TodoWrite" => "todowrite".into(),
@@ -851,7 +851,7 @@ pub fn claude_input(input: &Value) -> Value {
 }
 
 /// Undoes `claude_input` on a hook's rewritten input.
-pub fn crack_input(input: &Value) -> Value {
+pub fn mage_input(input: &Value) -> Value {
     let mut input = input.clone();
     if let Some(object) = input.as_object_mut() {
         for (ours, theirs) in [
@@ -1058,7 +1058,7 @@ mod tests {
             command = 'echo "root=$CLAUDE_PLUGIN_ROOT"'
             "#,
         );
-        // Events crack doesn't raise are skipped quietly for plugins.
+        // Events mage doesn't raise are skipped quietly for plugins.
         config.insert("SessionEnd".into(), config["SessionStart"].clone());
         for m in config.values_mut().flatten() {
             m.plugin = Some("demo@market".into());
@@ -1157,7 +1157,7 @@ mod tests {
         let write = h.run("PreToolUse", Some("write"), json!({})).await;
         assert_eq!(write.permission, Some(Permission::Allow));
         assert_eq!(
-            crack_input(write.updated_input.as_ref().unwrap())["path"],
+            mage_input(write.updated_input.as_ref().unwrap())["path"],
             "safe.txt"
         );
         let stop = h

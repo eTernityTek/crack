@@ -1,5 +1,5 @@
 //! A log of every model request: tokens and, when the price is known, cost. Feeds the
-//! session cost in the sidebar, `crack usage`, `/usage`, and `--max-cost`.
+//! session cost in the sidebar, `mage usage`, `/usage`, and `--max-cost`.
 
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -22,7 +22,7 @@ pub struct UsageLog {
 }
 
 /// One line of a usage report.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Total {
     pub label: String,
     pub requests: u64,
@@ -77,7 +77,7 @@ impl UsageLog {
     }
 
     /// Models with sessions of 5+ requests in the last week that never read from the
-    /// prompt cache: a sign the provider isn't caching for crack.
+    /// prompt cache: a sign the provider isn't caching for mage.
     pub fn never_cached(&self) -> Vec<String> {
         let since = chrono::Utc::now().timestamp() - 7 * 86_400;
         let db = self.db();
@@ -144,7 +144,7 @@ impl UsageLog {
 pub fn get() -> &'static UsageLog {
     static LOG: OnceLock<UsageLog> = OnceLock::new();
     LOG.get_or_init(|| {
-        UsageLog::open_at(&crate::config::data_dir().join("crack.db"))
+        UsageLog::open_at(&crate::config::data_dir().join("mage.db"))
             .expect("couldn't open the usage log")
     })
 }
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn records_and_totals() {
-        let path = std::env::temp_dir().join(format!("crack-usage-{}.db", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("mage-usage-{}.db", uuid::Uuid::new_v4()));
         let log = UsageLog::open_at(&path).unwrap();
         let usage = Usage {
             input_tokens: 1000,

@@ -9,10 +9,10 @@
 //!   has no admin-free way to hide them without also hiding the tools in the
 //!   profile). The project and listed caches are writable: each gets an inheritable
 //!   low-integrity label, which stays on the folder, so it's only slow the first time.
-//! - temporary files go to a shared `crack-sandbox` folder in the user's temp folder
+//! - temporary files go to a shared `mage-sandbox` folder in the user's temp folder
 //!   (`TEMP`, `TMP` and `TMPDIR` point there).
 //! - network: Windows has no way to cut a process off the network without
-//!   administrator rights, so `--no-network` is refused; crack asks before commands
+//!   administrator rights, so `--no-network` is refused; mage asks before commands
 //!   instead when sandbox network is blocked.
 //! - privileges are dropped (only bypass-traverse is kept) and an administrator's
 //!   Administrators group is for denying only (what the command creates belongs to
@@ -638,7 +638,7 @@ fn share(path: &Path) -> io::Result<()> {
 
 /// The temporary folder sandboxed commands share.
 fn sandbox_temp() -> Option<PathBuf> {
-    let temp = std::env::temp_dir().join("crack-sandbox");
+    let temp = std::env::temp_dir().join("mage-sandbox");
     std::fs::create_dir_all(&temp).ok()?;
     Some(temp)
 }
@@ -731,7 +731,7 @@ pub fn run(writable: &[PathBuf], network: bool, program: &[String]) -> io::Resul
 
 /// Why `--no-network` is refused.
 pub const NO_NETWORK_BLOCKING: &str = "Windows can't block a sandboxed command's network without \
-     administrator rights; allow sandbox network (ctrl-p), or turn the sandbox off";
+     administrator rights; allow sandbox network (Settings, ctrl-, \u{2192} Sandbox), or turn the sandbox off";
 
 fn launch(token: &Handle, temp: Option<&Path>, program: &[String]) -> io::Result<u32> {
     // The command shares the helper's stdin, stdout and stderr.
@@ -827,7 +827,7 @@ fn launch(token: &Handle, temp: Option<&Path>, program: &[String]) -> io::Result
 pub fn available() -> bool {
     static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *WORKS.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("crack-sandbox-check-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mage-sandbox-check-{}", std::process::id()));
         let works = probe(&dir).unwrap_or(false);
         let _ = std::fs::remove_dir_all(&dir);
         works

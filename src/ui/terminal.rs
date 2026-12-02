@@ -1,6 +1,6 @@
 //! The terminal pane: a real shell in the window (ctrl-`), drawn from an
 //! `alacritty_terminal` grid. It starts in the project directory; keys go to the shell
-//! while it has focus, except crack's ctrl-x chords.
+//! while it has focus, except mage's ctrl-x chords.
 
 use super::theme;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -346,7 +346,7 @@ fn key_bytes(keystroke: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// A cell color from the terminal's palette (what programs set), else crack's.
+/// A cell color from the terminal's palette (what programs set), else mage's.
 fn color(color: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -> Hsla {
     let rgb = |c: Rgb| -> Hsla {
         gpui::rgb(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32).into()

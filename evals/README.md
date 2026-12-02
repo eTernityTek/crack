@@ -1,6 +1,6 @@
 # Evals
 
-Scripted coding tasks that check crack end to end: a model gets a small repository and a
+Scripted coding tasks that check MAGE end to end: a model gets a small repository and a
 request, and the repository's own tests decide whether it succeeded.
 
 ```sh
@@ -12,7 +12,7 @@ just eval-model anthropic/claude-sonnet-5-5 2          # a real model, stop afte
 Each task:
 
 1. copies `fixtures/<fixture>` to a temporary folder and makes it a git repository;
-2. runs `crack run --format json --permission-mode accept-edits --max-steps N` there, with
+2. runs `mage run --format json --permission-mode accept-edits --max-steps N` there, with
    its own data folder;
 3. copies in `hidden/<name>` if the task has hidden tests (added only after the model is
    done, so it can't write to them);
@@ -33,14 +33,14 @@ Tasks are in `tasks.json`:
 | `add-feature` | `add-feature` | Adds `slugify`, checked by hidden tests |
 
 Each task has a `prompt` for real models and a `mock_prompt` the mock server can act out
-(`run: <command>`). Against the mock, the evals test crack's own pipeline: tools,
+(`run: <command>`). Against the mock, the evals test MAGE's own pipeline: tools,
 sandbox, permissions and the headless JSON. They don't measure model quality. To add a
 task, add a fixture under `fixtures/` (Rust fixtures need a `rust-toolchain.toml`) and an
 entry in `tasks.json`.
 
 ## Real models and cost
 
-- **Config:** real models use your normal crack config and API keys. The mock gets an
+- **Config:** real models use your normal MAGE config and API keys. The mock gets an
   empty, isolated config.
 - **Cost:** computed from the run's token usage with list prices for the Claude family in
   `run.sh`. Set `EVAL_PRICE="input,output"` (dollars per million tokens) for other models.

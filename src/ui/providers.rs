@@ -1,5 +1,5 @@
-//! The Providers dialog: connect model providers with API keys, cloud sign-in or a
-//! local server, by mouse or keyboard.
+//! Providers: connect model providers with API keys, cloud sign-in or a local server,
+//! by mouse or keyboard. Shown as the Providers section of the Settings page.
 
 use super::input::{InputEvent, TextInput};
 use super::theme;
@@ -88,6 +88,8 @@ pub struct ProvidersDialog {
     /// A link shown with the status, e.g. to install a missing CLI.
     status_link: Option<(String, String)>,
     busy: bool,
+    /// Drawn inside the Settings page: it fills its space, with no frame or title.
+    pub embedded: bool,
 }
 
 impl EventEmitter<ProvidersEvent> for ProvidersDialog {}
@@ -129,6 +131,7 @@ impl ProvidersDialog {
             status: None,
             status_link: None,
             busy: false,
+            embedded: false,
         };
         dialog.rebuild_rows();
         if let Some(index) = initial
@@ -1081,41 +1084,46 @@ impl Render for ProvidersDialog {
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &Test, _, cx| this.test(cx)))
-            .w(px(960.))
-            .max_w_full()
-            .h(px(600.))
-            .bg(theme::bg())
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::raised_max())
-            .shadow_lg()
+            .when(self.embedded, |d| d.size_full())
+            .when(!self.embedded, |d| {
+                d.w(px(960.))
+                    .max_w_full()
+                    .h(px(600.))
+                    .bg(theme::bg())
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme::raised_max())
+                    .shadow_lg()
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .px(px(20.))
-                    .py(px(12.))
-                    .bg(theme::raised())
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(div().font_weight(FontWeight::BOLD).child("Providers"))
-                    .child(
-                        div()
-                            .id("providers-close")
-                            .text_color(theme::muted())
-                            .cursor_pointer()
-                            .hover(|d| d.text_color(theme::text()))
-                            .child("esc ✕")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Dismiss)),
-                            ),
-                    ),
-            )
+            .when(!self.embedded, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .px(px(20.))
+                        .py(px(12.))
+                        .bg(theme::raised())
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .child(div().font_weight(FontWeight::BOLD).child("Providers"))
+                        .child(
+                            div()
+                                .id("providers-close")
+                                .text_color(theme::muted())
+                                .cursor_pointer()
+                                .hover(|d| d.text_color(theme::text()))
+                                .child("esc ✕")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| cx.emit(ProvidersEvent::Dismiss)),
+                                ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()

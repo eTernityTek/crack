@@ -1,13 +1,13 @@
 //! Checkpoints: snapshots of the project's files around each turn, for undo, redo and
 //! rewinding to any message.
 //!
-//! Snapshots live in a private git repository per project under crack's data folder
+//! Snapshots live in a private git repository per project under mage's data folder
 //! (the project's own `.git` is never read or written). A snapshot is `git add -A` into a
 //! private index followed by `git write-tree`: it respects `.gitignore`, deduplicates
 //! content, and after the first one only re-reads files whose size or time changed.
 //!
 //! A turn's checkpoint holds the tree from before its first change and the tree from
-//! when it ended. Restoring checks every file against the tree crack last left it in,
+//! when it ended. Restoring checks every file against the tree mage last left it in,
 //! and refuses files someone changed since, rather than overwrite their work.
 
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub struct Snapshots {
 #[derive(Debug, Default, PartialEq)]
 pub struct Restored {
     pub changed: Vec<String>,
-    /// Files left alone because they changed outside crack, with a diff of how.
+    /// Files left alone because they changed outside mage, with a diff of how.
     pub conflicts: Vec<(String, String)>,
 }
 
@@ -92,7 +92,7 @@ impl Snapshots {
             let _ = snapshots.git(&["config", "gc.auto", "0"]);
             let _ = snapshots.git(&["config", "core.autocrlf", "false"]);
             let _ = std::fs::write(
-                snapshots.git_dir.join("crack-project"),
+                snapshots.git_dir.join("mage-project"),
                 snapshots.work_tree.display().to_string(),
             );
         }
@@ -186,7 +186,7 @@ impl Snapshots {
     }
 
     /// Puts `paths` back to how they are in `target`, but only where the file is still
-    /// as crack left it in `expected`; files missing from `target` are deleted.
+    /// as mage left it in `expected`; files missing from `target` are deleted.
     pub fn restore(
         &self,
         target: &str,
@@ -316,7 +316,7 @@ impl Tracker {
                     }
                     *before = Some(tree);
                 }
-                Err(error) => eprintln!("crack: couldn't snapshot files for undo: {error:#}"),
+                Err(error) => eprintln!("mage: couldn't snapshot files for undo: {error:#}"),
             }
         }
     }
@@ -340,7 +340,7 @@ mod tests {
     use super::*;
 
     fn setup() -> (PathBuf, Snapshots) {
-        let root = std::env::temp_dir().join(format!("crack-cp-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("mage-cp-{}", uuid::Uuid::new_v4()));
         let project = root.join("project");
         std::fs::create_dir_all(project.join("src")).unwrap();
         std::fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
@@ -418,8 +418,8 @@ mod tests {
         let (root, s) = setup();
         let tracker = Tracker::new(Some(s.clone()));
         tracker.before_change();
-        std::fs::write(s.work_tree.join("src/main.rs"), "crack's change\n").unwrap();
-        std::fs::write(s.work_tree.join("gone.txt"), "crack's other change\n").unwrap();
+        std::fs::write(s.work_tree.join("src/main.rs"), "mage's change\n").unwrap();
+        std::fs::write(s.work_tree.join("gone.txt"), "mage's other change\n").unwrap();
         let (before, after, files) = tracker.finish().unwrap();
         // The user edits one of the files afterwards.
         std::fs::write(s.work_tree.join("src/main.rs"), "the user's own work\n").unwrap();

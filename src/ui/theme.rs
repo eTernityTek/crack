@@ -1,6 +1,6 @@
 //! Colors and type: a purple dark palette by default, with a light variant on
-//! `CRACK_THEME=light` or `theme = "light"` in the config, and user themes in
-//! `~/.config/crack/themes/<name>.toml`: a `base` (`dark` or `light`) and any of the
+//! `MAGE_THEME=light` or `theme = "light"` in the config, and user themes in
+//! `~/.config/mage/themes/<name>.toml`: a `base` (`dark` or `light`) and any of the
 //! palette's colors as hex strings (`bg = "#101418"`).
 
 use gpui::{App, Hsla, Pixels, SharedString, px, rgb};
@@ -117,10 +117,10 @@ fn p() -> &'static Palette {
     unsafe { &*CURRENT.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
-/// Picks the palette: `CRACK_THEME`, then the Settings choice, then the config.
+/// Picks the palette: `MAGE_THEME`, then the Settings choice, then the config.
 pub fn init_palette(name: Option<&str>) {
     let chosen = crate::state::State::load().theme;
-    let theme = std::env::var("CRACK_THEME")
+    let theme = std::env::var("MAGE_THEME")
         .ok()
         .or(chosen)
         .or(name.map(str::to_owned));
@@ -159,7 +159,7 @@ pub fn theme_name() -> String {
     }
 }
 
-/// The user themes in `~/.config/crack/themes`, by name.
+/// The user themes in `~/.config/mage/themes`, by name.
 pub fn user_themes() -> Vec<String> {
     let Some(dir) = crate::config::global_dir().map(|d| d.join("themes")) else {
         return Vec::new();
@@ -328,11 +328,11 @@ pub const LINE_HEIGHT: Pixels = px(21.);
 
 static FONT: std::sync::RwLock<Option<SharedString>> = std::sync::RwLock::new(None);
 
-/// The interface font: `CRACK_FONT`, or the first installed of a list of monospace
+/// The interface font: `MAGE_FONT`, or the first installed of a list of monospace
 /// fonts.
 pub fn init_font(cx: &App) {
     let installed = cx.text_system().all_font_names();
-    let preferred = std::env::var("CRACK_FONT")
+    let preferred = std::env::var("MAGE_FONT")
         .ok()
         .or(crate::state::State::load().font);
     let candidates = preferred
@@ -352,7 +352,7 @@ pub fn set_font(name: &str) {
     }
 }
 
-/// Monospace fonts crack looks for, in order.
+/// Monospace fonts mage looks for, in order.
 pub const MONOSPACE_FONTS: &[&str] = &[
     "JetBrains Mono",
     "Berkeley Mono",

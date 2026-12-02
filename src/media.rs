@@ -1,5 +1,5 @@
 //! Image and video generation: the `generate_image` and `generate_video` tools. What
-//! they make is saved under crack's data directory and shown in the transcript (videos
+//! they make is saved under mage's data directory and shown in the transcript (videos
 //! play there); images, and a video's first frame, are sent to the model so it can see
 //! what it made.
 //!
@@ -106,6 +106,7 @@ fn choose_from(
                     .find_map(|v| std::env::var(v).ok())
             })
             .or_else(|| backend.env.iter().find_map(|v| std::env::var(v).ok()))
+            .map(|k| crate::secrets::resolve(&k))
             .filter(|k| !k.trim().is_empty())
     };
     if let Some(chosen) = chosen.filter(|m| !m.is_empty()) {

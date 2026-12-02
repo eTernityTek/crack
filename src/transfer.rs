@@ -8,8 +8,8 @@ use crate::tools::{Agent, ToolMeta};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// Marks crack's own session files.
-const FORMAT: &str = "crack-session";
+/// Marks mage's own session files.
+const FORMAT: &str = "mage-session";
 
 /// The whole session as JSON. Unlike the Markdown and HTML exports, nothing is
 /// redacted: it's a copy to keep, not to share.
@@ -20,7 +20,7 @@ pub fn to_json(session: &Session) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
 
-/// Reads a session from `text`: crack's JSON, a Claude Code log or a Codex log. It
+/// Reads a session from `text`: mage's JSON, a Claude Code log or a Codex log. It
 /// becomes a new session in `project` (with a fresh id, so importing twice doesn't
 /// overwrite anything).
 pub fn import(text: &str, project: &Path) -> anyhow::Result<Session> {
@@ -45,7 +45,7 @@ pub fn import(text: &str, project: &Path) -> anyhow::Result<Session> {
         .filter_map(|l| serde_json::from_str(l.trim()).ok())
         .collect();
     if lines.is_empty() {
-        anyhow::bail!("not a crack session, a Claude Code log or a Codex log");
+        anyhow::bail!("not a mage session, a Claude Code log or a Codex log");
     }
     let codex = lines.iter().any(|l| {
         l.get("payload").is_some()
@@ -388,7 +388,7 @@ impl Builder {
     }
 }
 
-/// A tool row's title. Other agents' tools crack doesn't know get their first short
+/// A tool row's title. Other agents' tools mage doesn't know get their first short
 /// argument (a path, a command) after the name.
 fn imported_title(name: &str, input: &Value) -> String {
     let title = crate::tools::title(name, input);
@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn crack_json_round_trips_into_a_new_session() {
+    fn mage_json_round_trips_into_a_new_session() {
         let mut original = Session::new(Path::new("/a"));
         original.title = "the original".into();
         original.messages.push(Message::user_text("hi"));

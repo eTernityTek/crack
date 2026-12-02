@@ -1,8 +1,8 @@
 //! Custom slash commands in Claude Code's format: Markdown files whose body becomes the
 //! prompt, with `$ARGUMENTS` (everything after the command) and `$1`, `$2`, ...
 //!
-//! Searched: `.crack/commands` and `.claude/commands` in the project, then
-//! `~/.config/crack/commands` and `~/.claude/commands`, then enabled plugins' commands
+//! Searched: `.mage/commands` and `.claude/commands` in the project, then
+//! `~/.config/mage/commands` and `~/.claude/commands`, then enabled plugins' commands
 //! as `/<plugin>:<name>` (also plain `/<name>` when no other command has that name).
 //! Subfolders add `:` segments: `commands/db/migrate.md` is `/db:migrate`.
 
@@ -71,7 +71,7 @@ pub fn discover(cwd: &Path) -> Vec<Command> {
     let mut out = Vec::new();
     let root = crate::context::project_root(cwd);
     for dir in cwd.ancestors() {
-        for sub in [".crack/commands", ".claude/commands"] {
+        for sub in [".mage/commands", ".claude/commands"] {
             collect(&dir.join(sub), "", &[], &mut out);
         }
         if dir == root {
@@ -236,8 +236,8 @@ mod tests {
 
     #[test]
     fn arguments_and_namespaces() {
-        let dir = std::env::temp_dir().join(format!("crack-commands-{}", uuid::Uuid::new_v4()));
-        let commands = dir.join(".crack/commands");
+        let dir = std::env::temp_dir().join(format!("mage-commands-{}", uuid::Uuid::new_v4()));
+        let commands = dir.join(".mage/commands");
         std::fs::create_dir_all(commands.join("db")).unwrap();
         std::fs::write(
             commands.join("review.md"),

@@ -13,9 +13,9 @@ fn names_and_expansion() {
     );
     assert!(exposed_name("s", &"x".repeat(100)).len() <= 64);
     // SAFETY: only this test touches the variable.
-    unsafe { std::env::set_var("CRACK_TEST_TOKEN", "abc") };
-    assert_eq!(expand("Bearer ${CRACK_TEST_TOKEN}"), "Bearer abc");
-    assert_eq!(expand("${CRACK_MISSING:-fallback}/x"), "fallback/x");
+    unsafe { std::env::set_var("MAGE_TEST_TOKEN", "abc") };
+    assert_eq!(expand("Bearer ${MAGE_TEST_TOKEN}"), "Bearer abc");
+    assert_eq!(expand("${MAGE_MISSING:-fallback}/x"), "fallback/x");
 }
 
 #[test]
@@ -400,7 +400,7 @@ async fn tools_resources_prompts_and_live_tool_changes() {
 
 #[tokio::test]
 async fn oauth_sign_in_stores_tokens_and_reconnects() {
-    let dir = std::env::temp_dir().join(format!("crack-mcp-oauth-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("mage-mcp-oauth-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let credentials = dir.join("credentials.toml");
     *TEST_CREDENTIALS.lock().unwrap() = Some(credentials.clone());
@@ -410,7 +410,7 @@ async fn oauth_sign_in_stores_tokens_and_reconnects() {
     hub.connect_all().await;
     assert_eq!(status(&hub), Status::NeedsAuth);
 
-    // The "browser": follows the authorization redirect back to crack's callback.
+    // The "browser": follows the authorization redirect back to mage's callback.
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()

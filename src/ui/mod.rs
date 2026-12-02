@@ -5,6 +5,8 @@
 mod attach;
 mod extensions;
 mod input;
+#[cfg(feature = "kanban")]
+mod kanban;
 mod markdown;
 mod memory;
 mod picker;
@@ -12,12 +14,15 @@ mod providers;
 pub mod render;
 mod select;
 mod settings;
+mod settings_page;
+mod stats;
 mod terminal;
 mod theme;
 mod titlebar;
 mod undo;
 mod video;
 mod view;
+mod voice;
 mod welcome;
 
 use crate::workspace::{Selection, Workspace};
@@ -27,10 +32,8 @@ use gpui::{
 };
 
 actions!(
-    crack,
+    mage,
     [
-        CommandPalette,
-        Providers,
         ModelPicker,
         EffortPicker,
         AgentPicker,
@@ -51,6 +54,7 @@ actions!(
         CloseTabArmed,
         Quit,
         CopyLast,
+        Listen,
         PageUp,
         PageDown,
         ScrollTop,
@@ -86,8 +90,7 @@ actions!(
 );
 
 pub(crate) const KEYMAP: &[(&str, &str)] = &[
-    ("ctrl-p", "Command palette"),
-    ("ctrl-x p", "Providers: connect API keys and cloud accounts"),
+    ("ctrl-,", "Settings: providers, models and everything else"),
     ("ctrl-x m", "Switch model"),
     ("f2", "Cycle recent models"),
     ("ctrl-t", "Cycle reasoning effort"),
@@ -103,6 +106,7 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x k", "Skills"),
     ("ctrl-x b", "Toggle sidebar"),
     ("ctrl-x y", "Copy last response"),
+    ("ctrl-x v", "Talk: say a prompt (again to stop)"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
     ("ctrl-`", "Terminal pane: open, focus, hide"),
     (
@@ -138,12 +142,10 @@ fn bind_keys(cx: &mut App) {
     let ws = Some("Workspace");
     let prompt = Some("Prompt");
     cx.bind_keys([
-        KeyBinding::new("ctrl-p", CommandPalette, ws),
         KeyBinding::new("ctrl-,", OpenSettings, ws),
         KeyBinding::new("ctrl-x u", Undo, ws),
         KeyBinding::new("ctrl-x r", Redo, ws),
         KeyBinding::new("ctrl-x d", ShowDiff, ws),
-        KeyBinding::new("ctrl-x p", Providers, ws),
         KeyBinding::new("ctrl-x m", ModelPicker, ws),
         KeyBinding::new("ctrl-x e", EffortPicker, ws),
         KeyBinding::new("ctrl-x a", AgentPicker, ws),
@@ -171,10 +173,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-5", OpenRecent5, ws),
         KeyBinding::new("ctrl-x b", ToggleSidebar, ws),
         KeyBinding::new("ctrl-x y", CopyLast, ws),
+        KeyBinding::new("ctrl-x v", Listen, ws),
         KeyBinding::new("ctrl-x q", Quit, ws),
         KeyBinding::new("ctrl-x o", OpenEditor, ws),
         KeyBinding::new("ctrl-x s", StashPrompt, ws),
         KeyBinding::new("ctrl-`", ToggleTerminal, ws),
+        // The same key with shift held, as the hint at the bottom shows it.
+        KeyBinding::new("ctrl-~", ToggleTerminal, ws),
         KeyBinding::new("ctrl-x `", ToggleTerminal, ws),
         KeyBinding::new("ctrl-t", CycleEffort, ws),
         KeyBinding::new("f2", CycleRecentModel, ws),
@@ -196,7 +201,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", DenyApproval, Some("Approval")),
         KeyBinding::new("escape", DenyApproval, Some("Approval")),
     ]);
-    // In the terminal these keys are the shell's, not crack's.
+    // In the terminal these keys are the shell's, not mage's.
     let terminal = Some("Terminal");
     cx.bind_keys(
         [
@@ -225,7 +230,7 @@ fn bind_keys(cx: &mut App) {
     load_user_keybindings(cx);
 }
 
-/// `~/.config/crack/keybindings.toml` overrides any binding:
+/// `~/.config/mage/keybindings.toml` overrides any binding:
 ///
 /// ```toml
 /// "ctrl-y" = "CopyLast"                                # an action by name
@@ -265,7 +270,7 @@ fn load_user_keybindings(cx: &mut App) {
             let full = if name.contains("::") {
                 name.clone()
             } else {
-                format!("crack::{name}")
+                format!("mage::{name}")
             };
             match cx.build_action(&full, None) {
                 Ok(action) => action,
@@ -317,7 +322,7 @@ pub fn run(
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let title = format!("crack — {}", workspace.short_cwd());
+        let title = format!("mage — {}", workspace.short_cwd());
         // Wide and not too tall, like a terminal: a share of the screen, within limits.
         let screen = cx
             .primary_display()
@@ -347,30 +352,29 @@ pub fn run(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     window_min_size: Some(size(MIN_WIDTH, MIN_HEIGHT)),
-                    // crack draws its own title bar (ui/titlebar.rs).
+                    // mage draws its own title bar (ui/titlebar.rs).
                     titlebar: Some(TitlebarOptions {
                         title: Some(title.into()),
                         appears_transparent: true,
                         traffic_light_position: Some(gpui::point(px(12.), px(12.))),
                     }),
                     window_decorations: Some(gpui::WindowDecorations::Client),
-                    app_id: Some("crack".into()),
+                    app_id: Some("mage".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
                     cx.new(|cx| {
-                        view::CrackView::new(workspace, selection, prompt, session, window, cx)
+                        view::MageView::new(workspace, selection, prompt, session, window, cx)
                     })
                 },
             )
             .expect("could not open the window");
         let _ = window.update(cx, |view, window, cx| view.focus_prompt(window, cx));
         cx.on_window_closed(|cx| cx.quit()).detach();
-        // However crack quits: save every tab, remember which were open, and wait
+        // However mage quits: save every tab, remember which were open, and wait
         // for the database writes to land.
         cx.on_app_quit(move |cx| {
             let _ = window.update(cx, |view, _, cx| view.before_quit(cx));
-            #[cfg(feature = "cloud")]
             crate::browser::shut_down();
             for error in crate::store::get().flush() {
                 eprintln!("warning: could not save: {error}");

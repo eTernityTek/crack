@@ -35,7 +35,7 @@ pub fn get(key: &str) -> Learned {
     table().get(key).cloned().unwrap_or_default()
 }
 
-/// Request fields crack adds that a strict API may refuse by name.
+/// Request fields mage adds that a strict API may refuse by name.
 pub const OPTIONAL_FIELDS: &[&str] = &[
     "reasoning_content",
     "clear_thinking",

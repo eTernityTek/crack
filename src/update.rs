@@ -1,9 +1,9 @@
-//! Self-update from GitHub Releases, opt-in: `crack update` (or `crack update --check`),
+//! Self-update from GitHub Releases, opt-in: `mage update` (or `mage update --check`),
 //! and with `update_check = true` a once-a-day notice in the window.
 //!
 //! A release is applied only when its `SHA256SUMS` carries a valid minisign signature
-//! from the key built into crack, and the downloaded archive matches its sum. The old
-//! binary is kept next to the new one (`crack.old`) to roll back. Copies installed by
+//! from the key built into mage, and the downloaded archive matches its sum. The old
+//! binary is kept next to the new one (`mage.old`) to roll back. Copies installed by
 //! Nix update through Nix; an AppImage replaces its own file. Builds only update to
 //! the same build type, and air-gapped builds have no updater.
 
@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-const REPO: &str = "LiveLaughLizard/crack";
+const REPO: &str = "LiveLaughLizard/mage";
 
 /// The release signing key (minisign). Releases not signed by it are never applied.
 const PUBLIC_KEY: &str = "RWSB2eYkIqYziyN/g52gBI5oDby9+F9PLP3jTQFlPsGzWlnrtoDgae+Z";
@@ -58,7 +58,7 @@ pub async fn newer(http: &reqwest::Client) -> anyhow::Result<Option<Release>> {
         .get(format!(
             "https://api.github.com/repos/{REPO}/releases/latest"
         ))
-        .header("User-Agent", concat!("crack/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("mage/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(20))
         .send()
@@ -125,15 +125,15 @@ pub fn install_kind() -> anyhow::Result<Install> {
 fn asset_name(release: &Release, install: &Install) -> String {
     let arch = std::env::consts::ARCH;
     match install {
-        Install::AppImage(_) => format!("crack-{}-{}-{arch}.AppImage", release.version, flavor()),
-        _ => format!("crack-{}-{}-{arch}-linux.tar.gz", release.version, flavor()),
+        Install::AppImage(_) => format!("mage-{}-{}-{arch}.AppImage", release.version, flavor()),
+        _ => format!("mage-{}-{}-{arch}-linux.tar.gz", release.version, flavor()),
     }
 }
 
 async fn download(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
     let response = http
         .get(url)
-        .header("User-Agent", concat!("crack/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("mage/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(600))
         .send()
         .await?;
@@ -158,7 +158,7 @@ pub fn verify(
     let signature = minisign_verify::Signature::decode(signature)
         .map_err(|e| anyhow::anyhow!("the release signature is malformed: {e}"))?;
     public.verify(sums, &signature, false).map_err(|_| {
-        anyhow::anyhow!("SHA256SUMS isn't signed by crack's release key: not updating")
+        anyhow::anyhow!("SHA256SUMS isn't signed by mage's release key: not updating")
     })?;
     let text = String::from_utf8_lossy(sums);
     let expected = text
@@ -207,7 +207,7 @@ fn make_executable(_: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `crack update`: finds, verifies and installs a newer release. Returns what happened.
+/// `mage update`: finds, verifies and installs a newer release. Returns what happened.
 pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<String> {
     anyhow::ensure!(
         cfg!(target_os = "linux"),
@@ -215,13 +215,13 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
     );
     let Some(release) = newer(http).await? else {
         return Ok(format!(
-            "crack {} is the latest version.",
+            "mage {} is the latest version.",
             env!("CARGO_PKG_VERSION")
         ));
     };
     if check_only {
         return Ok(format!(
-            "crack {} is available (you have {}): {}\nInstall it with `crack update`.",
+            "mage {} is available (you have {}): {}\nInstall it with `mage update`.",
             release.version,
             env!("CARGO_PKG_VERSION"),
             release.notes_url
@@ -230,7 +230,7 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
     let install = install_kind()?;
     if install == Install::Nix {
         anyhow::bail!(
-            "this crack was installed with Nix; update it through Nix (crack {} is out)",
+            "this mage was installed with Nix; update it through Nix (mage {} is out)",
             release.version
         );
     }
@@ -255,7 +255,7 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
             (image.clone(), staged)
         }
         Install::Binary(exe) => {
-            let dir = exe.parent().unwrap_or(Path::new(".")).join(".crack-update");
+            let dir = exe.parent().unwrap_or(Path::new(".")).join(".mage-update");
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
             let archive = dir.join(&name);
@@ -268,9 +268,9 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
                 .status()?;
             anyhow::ensure!(status.success(), "couldn't unpack {name}");
             let inner = name.trim_end_matches(".tar.gz");
-            let binary = dir.join(inner).join("crack");
-            anyhow::ensure!(binary.is_file(), "{name} has no crack binary");
-            let staged = exe.with_file_name("crack.new");
+            let binary = dir.join(inner).join("mage");
+            anyhow::ensure!(binary.is_file(), "{name} has no mage binary");
+            let staged = exe.with_file_name("mage.new");
             std::fs::rename(&binary, &staged)?;
             let _ = std::fs::remove_dir_all(&dir);
             (exe.clone(), staged)
@@ -280,7 +280,7 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
     make_executable(&staged)?;
     replace(&target, &staged)?;
     Ok(format!(
-        "Updated to crack {} (the previous version is kept as {}.old). Restart crack to use it.",
+        "Updated to mage {} (the previous version is kept as {}.old). Restart mage to use it.",
         release.version,
         target.display()
     ))
@@ -300,7 +300,7 @@ pub async fn daily_notice(http: &reqwest::Client) -> Option<String> {
     store.set_kv("update-checked", now.to_string());
     match newer(http).await {
         Ok(Some(release)) => Some(format!(
-            "crack {} is available: run `crack update`",
+            "mage {} is available: run `mage update`",
             release.version
         )),
         _ => None,
@@ -334,6 +334,7 @@ mod tests {
         let sums = format!("{}\n", parts.next().unwrap());
         let sums = sums.as_str();
         let signature = parts.next().unwrap();
+        // The fixture was signed before the rename, so its file names still say crack.
         let payload = b"crack binary bytes";
         verify(
             sums.as_bytes(),

@@ -1,6 +1,6 @@
 //! OpenAI's Responses API, for GPT-5 and Codex on OpenAI's own servers. Over chat
 //! completions these models lose their reasoning between requests and can't have a
-//! grammar-defined tool; here their encrypted reasoning comes back each turn (crack
+//! grammar-defined tool; here their encrypted reasoning comes back each turn (mage
 //! doesn't let OpenAI store conversations, so it carries them itself), and
 //! `apply_patch` is a freeform tool whose input must match the patch grammar.
 
@@ -180,7 +180,7 @@ pub(crate) fn body(request: &ChatRequest<'_>) -> Value {
         "model": request.model,
         "input": input,
         "stream": true,
-        // crack keeps the conversation; OpenAI doesn't, so reasoning comes back encrypted.
+        // mage keeps the conversation; OpenAI doesn't, so reasoning comes back encrypted.
         "store": false,
         "include": ["reasoning.encrypted_content"],
         "reasoning": {"summary": "auto"},
@@ -202,7 +202,7 @@ pub(crate) fn body(request: &ChatRequest<'_>) -> Value {
     let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3)
     });
-    body["prompt_cache_key"] = json!(format!("crack-{hash:016x}"));
+    body["prompt_cache_key"] = json!(format!("mage-{hash:016x}"));
     body
 }
 

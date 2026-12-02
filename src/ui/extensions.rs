@@ -6,7 +6,7 @@
 use gpui::*;
 
 use super::picker::{PickerItem, PickerKind};
-use super::view::CrackView;
+use super::view::MageView;
 use crate::catalog::{self, Source, Status};
 use crate::plugins;
 
@@ -56,7 +56,7 @@ fn installed(key: &str) -> Option<plugins::Installed> {
     plugins::State::load().plugins.get(key).cloned()
 }
 
-impl CrackView {
+impl MageView {
     pub(super) fn extension_items(&self) -> Vec<PickerItem> {
         let state = plugins::State::load();
         let waiting: Vec<String> = plugins::untrusted().into_iter().map(|(k, _)| k).collect();

@@ -467,7 +467,7 @@ fn is_secret(path: &Path) -> bool {
         || name == ".netrc"
         || name == ".npmrc"
         || name == ".pypirc"
-        || text.ends_with("crack/credentials.toml")
+        || text.ends_with("mage/credentials.toml")
         || secret_dirs.iter().any(|d| path.starts_with(home.join(d)))
 }
 
@@ -656,6 +656,13 @@ impl Policy {
     /// `sandboxed`: shell commands run in the sandbox, so unknown ones needn't ask.
     pub fn new(config: &PermissionsConfig, cwd: &Path, mode: Mode, sandboxed: bool) -> Policy {
         let root = crate::context::project_root(cwd);
+        // YOLO mode can be turned off by the organisation's policy.
+        #[cfg(feature = "yolo")]
+        let mode = if mode == Mode::Yolo && crate::org::get().disables("yolo") {
+            Mode::Normal
+        } else {
+            mode
+        };
         let parse = |rules: &[String]| rules.iter().filter_map(|r| Rule::parse(r, &root)).collect();
         Policy {
             allow: parse(&config.allow),
@@ -695,6 +702,14 @@ impl Policy {
                 }
                 _ => Decision::Allow,
             };
+        }
+        // Python is a shell command, with the same rules.
+        if tool == "run_python" {
+            let code = input["code"].as_str().unwrap_or_default();
+            return self.check(
+                "bash",
+                &serde_json::json!({ "command": crate::notes::python_command(code) }),
+            );
         }
         // A patch is an edit of each file it touches; the strictest answer wins.
         if tool == "apply_patch" {
@@ -760,7 +775,7 @@ impl Policy {
             return Decision::Ask("review mode: you approve each change".into());
         }
         // Commits are never automatic, not even in YOLO mode.
-        if tool == "git_commit" {
+        if matches!(tool, "git_commit" | "hg_commit") {
             return Decision::Ask("commits always ask first".into());
         }
         // Generating media costs money: ask, unless a rule allows it (or in YOLO mode).
@@ -776,6 +791,17 @@ impl Policy {
                     "an image"
                 }
             ));
+        }
+        // Seeing the screen or acting on it: ask, unless a rule allows it (or YOLO mode).
+        if tool == "desktop" && !self.yolo() && !self.allow.iter().any(|r| r.matches(&call)) {
+            return Decision::Ask(
+                if input["action"] == "screenshot" {
+                    "looks at your screen"
+                } else {
+                    "uses your mouse and keyboard"
+                }
+                .into(),
+            );
         }
         // Nor is a job that will run later on its own.
         if tool == "schedule" {
@@ -913,7 +939,7 @@ pub struct Sandbox {
 
 static SANDBOX_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// `crack run --sandbox on|off`: wins over the saved toggle and config (not over a
+/// `mage run --sandbox on|off`: wins over the saved toggle and config (not over a
 /// forced build).
 pub fn override_sandbox(on: bool) {
     let _ = SANDBOX_OVERRIDE.set(on);
@@ -924,6 +950,7 @@ impl Sandbox {
         let state = crate::state::State::load();
         let forced = cfg!(feature = "force-sandbox");
         let wanted = forced
+            || crate::org::get().require_sandbox
             || SANDBOX_OVERRIDE
                 .get()
                 .copied()
@@ -1011,7 +1038,7 @@ pub fn hidden_paths() -> Vec<PathBuf> {
         ".docker",
         ".config/gcloud",
         ".password-store",
-        ".config/crack",
+        ".config/mage",
     ]
     .iter()
     .map(|p| home.join(p))
@@ -1127,7 +1154,7 @@ mod tests {
     use serde_json::json;
 
     fn policy(config: PermissionsConfig) -> Policy {
-        let root = std::env::temp_dir().join("crack-policy-project");
+        let root = std::env::temp_dir().join("mage-policy-project");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         Policy::new(&config, &root, Mode::Normal, false)
     }
@@ -1165,6 +1192,47 @@ mod tests {
             ),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn python_follows_the_shell_rules() {
+        let input = json!({"plan": "2 + 2", "code": "print(2 + 2)"});
+        assert!(matches!(
+            policy(Default::default()).check("run_python", &input),
+            Decision::Ask(_)
+        ));
+        let p = policy(PermissionsConfig {
+            allow: vec!["Bash(python3 *)".into()],
+            ..Default::default()
+        });
+        assert_eq!(p.check("run_python", &input), Decision::Allow);
+        let p = policy(PermissionsConfig {
+            deny: vec!["Bash(python3 *)".into()],
+            ..Default::default()
+        });
+        assert!(matches!(p.check("run_python", &input), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn desktop_control_asks_unless_allowed() {
+        let p = policy(Default::default());
+        for action in ["screenshot", "click", "type"] {
+            assert!(
+                matches!(
+                    p.check("desktop", &json!({"action": action})),
+                    Decision::Ask(_)
+                ),
+                "{action}"
+            );
+        }
+        let p = policy(PermissionsConfig {
+            allow: vec!["desktop".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            p.check("desktop", &json!({"action": "click"})),
+            Decision::Allow
+        );
     }
 
     #[test]

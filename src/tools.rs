@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 const MAX_OUTPUT: usize = 30_000;
 const MAX_LINE: usize = 2_000;
@@ -77,7 +76,6 @@ pub struct ToolContext {
     /// Formatting files after changes.
     pub format: Arc<crate::format::Settings>,
     /// The browser the `browser` tool uses (unused in builds without it).
-    #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
     pub browser: Arc<BrowserSettings>,
     /// MCP tools through `mcp_search` (`None`: when there are many).
     pub mcp_on_demand: Option<bool>,
@@ -178,6 +176,10 @@ const READ_ONLY: &[&str] = &[
     "git_diff",
     "git_log",
     "git_show",
+    "hg_status",
+    "hg_diff",
+    "hg_log",
+    "hg_show",
     "symbols",
     "find_symbol",
     "read_symbol",
@@ -188,11 +190,13 @@ const READ_ONLY: &[&str] = &[
     "mcp_search",
     "remember",
     "recall",
+    "search_notes",
     "forget",
     "skill_manage",
     "search_sessions",
     "question",
     "execute",
+    "mixture",
 ];
 
 pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
@@ -359,7 +363,9 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             }),
         ),
     ];
-    if ctx.cwd.ancestors().any(|d| d.join(".git").exists()) {
+    if crate::hg::is_hg_repo(&ctx.cwd) {
+        all.extend(crate::hg::specs());
+    } else if ctx.cwd.ancestors().any(|d| d.join(".git").exists()) {
         all.extend(crate::git::specs());
     }
     all.extend(crate::code_index::specs());
@@ -372,12 +378,20 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(question_spec());
     all.push(crate::execute::spec());
     all.push(crate::schedule::spec());
+    #[cfg(feature = "kanban")]
+    all.push(crate::kanban::spec());
+    if ctx.config.notes.enabled() {
+        all.extend(crate::notes::specs());
+    }
     #[cfg(feature = "cloud")]
     all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
     all.push(crate::media::video_spec());
-    #[cfg(feature = "cloud")]
     all.push(crate::browser::spec());
+    // Only when the user turned it on.
+    if ctx.config.desktop.enabled {
+        all.push(crate::desktop_control::spec());
+    }
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
@@ -478,6 +492,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             all.push(spec(&tool.exposed, &description, tool.schema));
         }
     }
+    // Tools the organisation's policy turns off aren't offered.
+    all.retain(|tool| !crate::org::get().disables_tool(&tool.name));
     all.retain(|tool| {
         (agent == Agent::Build || READ_ONLY.contains(&tool.name.as_str()))
             && ctx
@@ -666,11 +682,7 @@ fn changed_files(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
 }
 
 /// Where the `browser` tool's browser comes from (`browser_path`, `browser_attach`).
-#[cfg(feature = "cloud")]
 pub type BrowserSettings = crate::browser::Settings;
-#[cfg(not(feature = "cloud"))]
-#[derive(Clone, Debug, Default)]
-pub struct BrowserSettings;
 
 /// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
 pub fn uses_patch(model: &str) -> bool {
@@ -722,6 +734,8 @@ pub fn title(name: &str, input: &Value) -> String {
                 .unwrap_or("general")
         ),
         "remember" => format!("Remember: {}", arg("text")),
+        "search_notes" => format!("Search notes \"{}\"", arg("query")),
+        "run_python" => format!("Python: {}", arg("plan")),
         "recall" => format!("Recall \"{}\"", arg("query")),
         "forget" => format!("Forget #{}", input["id"]),
         "skill_manage" => format!("Skill {}: {}", arg("action"), arg("name")),
@@ -736,7 +750,11 @@ pub fn title(name: &str, input: &Value) -> String {
         "git_diff" => format!("git diff {}", arg("path")).trim_end().to_owned(),
         "git_log" => format!("git log {}", arg("path")).trim_end().to_owned(),
         "git_show" => format!("git show {}", arg("ref")).trim_end().to_owned(),
-        "git_commit" => format!("Commit: {}", arg("message")),
+        "git_commit" | "hg_commit" => format!("Commit: {}", arg("message")),
+        "hg_status" => "hg status".into(),
+        "hg_diff" => format!("hg diff {}", arg("path")).trim_end().to_owned(),
+        "hg_log" => format!("hg log {}", arg("path")).trim_end().to_owned(),
+        "hg_show" => format!("hg show {}", arg("ref")).trim_end().to_owned(),
         "glob" => format!("Glob \"{}\"", arg("pattern")),
         "grep" => format!("Grep \"{}\"", arg("pattern")),
         "list" => format!(
@@ -758,8 +776,38 @@ pub fn title(name: &str, input: &Value) -> String {
             }
         }
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
+        "desktop" => match arg("action").as_str() {
+            "click" | "move" => format!(
+                "Desktop: {} at {}, {}",
+                arg("action"),
+                input["x"],
+                input["y"]
+            ),
+            "type" => format!("Desktop: type \"{}\"", arg("text")),
+            "key" => format!("Desktop: press {}", arg("keys")),
+            other => format!("Desktop: {other}"),
+        },
+        "kanban" => match arg("action").as_str() {
+            "add" => format!("Kanban: add \"{}\"", arg("title")),
+            "move" => format!("Kanban: move #{} to {}", input["card"], arg("column")),
+            "comment" => format!("Kanban: comment on #{}", input["card"]),
+            "update" => format!("Kanban: update #{}", input["card"]),
+            "read" => format!("Kanban: read #{}", input["card"]),
+            "list" => format!("Kanban: board {}", input["board"]),
+            _ => "Kanban".into(),
+        },
         "generate_image" => format!("Generate an image: {}", arg("prompt")),
         "generate_video" => format!("Generate a video: {}", arg("prompt")),
+        "mixture" => format!(
+            "Ask several models: {}",
+            arg("question")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        ),
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(
@@ -804,6 +852,12 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
     if let Some(raw) = input.get("__invalid_json") {
         return ToolOutput::error(
             format!("INVALID_JSON: the tool input was not valid JSON: {raw}"),
+            title,
+        );
+    }
+    if crate::org::get().disables_tool(name) {
+        return ToolOutput::error(
+            crate::org::get().refusal(&format!("The {name} tool")),
             title,
         );
     }
@@ -944,6 +998,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         #[cfg(feature = "cloud")]
         "websearch" => websearch(input, ctx).await,
         git if git.starts_with("git_") => crate::git::tool(git, input, ctx).await,
+        hg if hg.starts_with("hg_") => crate::hg::tool(hg, input, ctx).await,
         "definition" | "references" | "hover" | "rename_symbol" => {
             if name == "rename_symbol" {
                 let tracker = ctx.checkpoint.clone();
@@ -961,7 +1016,25 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                     )
                 })
         }
-        "remember" | "recall" | "forget" => memory_tool(name, input, ctx),
+        "recall" => {
+            let mut output = memory_tool(name, input, ctx);
+            // What the outside memory service has on it, after mage's own.
+            if let (Ok(out), Some(service)) = (&mut output, ctx.config.memory_service.name()) {
+                let query = str_arg(input, "query").unwrap_or_default();
+                match crate::memory_service::search(&ctx.config.memory_service, query, 10).await {
+                    Ok(found) if !found.is_empty() => {
+                        out.content
+                            .push_str(&format!("\n\nFrom {service}:\n{}", bullets(&found)));
+                    }
+                    Ok(_) => {}
+                    Err(error) => out
+                        .content
+                        .push_str(&format!("\n\n({service} couldn't be searched: {error:#})")),
+                }
+            }
+            output
+        }
+        "remember" | "forget" => memory_tool(name, input, ctx),
         "skill_manage" => {
             let (input, ctx2) = (input.clone(), ctx.clone());
             tokio::task::spawn_blocking(move || crate::skills::manage(&input, &ctx2))
@@ -993,6 +1066,46 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        "search_notes" => crate::notes::search(input, &ctx.config.notes, &ctx.cwd, &ctx.http)
+            .await
+            .map(|text| {
+                ToolOutput::ok(
+                    text,
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                )
+            }),
+        "run_python" => match (str_arg(input, "plan"), str_arg(input, "code")) {
+            (Some(plan), Some(code)) if !plan.trim().is_empty() && !code.trim().is_empty() => {
+                bash(
+                    &json!({"command": crate::notes::python_command(code), "timeout": 30}),
+                    ctx,
+                )
+                .await
+            }
+            _ => Err(anyhow::anyhow!(
+                "run_python needs `plan` (the exact numbers and the formula in words) and `code`"
+            )),
+        },
+        #[cfg(feature = "kanban")]
+        // Boxed: autokan's futures are deep, and inline they push the turn's past the
+        // compiler's limit.
+        "kanban" => Box::pin(crate::kanban::tool(
+            input,
+            ctx.config.kanban_server.as_deref(),
+        ))
+        .await
+        .map(|text| {
+            ToolOutput::ok(
+                text,
+                ToolMeta {
+                    title: title.clone(),
+                    ..Default::default()
+                },
+            )
+        }),
         #[cfg(feature = "cloud")]
         "generate_video" => {
             async {
@@ -1104,7 +1217,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             .map(|job| {
                 ToolOutput::ok(
                     format!(
-                        "Scheduled {}. It runs while crack is open; the user is notified each time.",
+                        "Scheduled {}. It runs while mage is open; the user is notified each time.",
                         crate::schedule::describe(&job)
                     ),
                     ToolMeta {
@@ -1114,7 +1227,24 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 )
             })
         }
-        #[cfg(feature = "cloud")]
+        "desktop" => {
+            let (settings, input) = (ctx.config.desktop.clone(), input.clone());
+            tokio::task::spawn_blocking(move || crate::desktop_control::tool(&settings, &input))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .map(|(text, images)| {
+                    let mut output = ToolOutput::ok(
+                        text,
+                        ToolMeta {
+                            title: title.clone(),
+                            ..Default::default()
+                        },
+                    );
+                    output.images = images;
+                    output
+                })
+        }
         "browser" => crate::browser::run(input, &ctx.browser)
             .await
             .map(|(text, images)| {
@@ -1163,7 +1293,7 @@ pub(crate) fn floor_char(text: &str, mut index: usize) -> usize {
 
 /// Kills a shell command's whole process group when dropped (interrupted or timed out).
 /// A shell command's process group: killed if the command is interrupted or times out
-/// (field 0, cleared when it finishes), and recorded while it runs (field 1) so a crack
+/// (field 0, cleared when it finishes), and recorded while it runs (field 1) so a mage
 /// that is killed outright leaves nothing behind after its next start.
 struct KillGroup(Option<u32>, Option<u32>);
 
@@ -1187,6 +1317,80 @@ impl Drop for KillGroup {
     }
 }
 
+/// Marks a bash result whose command the sandbox stopped (the agent ends the turn).
+pub const SANDBOX_BLOCKED: &str = "Blocked by the sandbox:";
+
+/// The path a failed sandboxed command was refused, when it's one the sandbox guards:
+/// in the home folder, outside the project. Read-only places (`/nix/store`, `/usr`) and
+/// other users' files fail without a sandbox too, so they don't count.
+fn sandbox_blocked(output: &str, root: &Path, home: Option<&Path>) -> Option<String> {
+    static PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"'(/[^']+)'|"(/[^"]+)"|`(/[^`]+)`|(/[\w.@+~-]+(?:/[\w.@+~-]+)*)"#)
+            .unwrap()
+    });
+    let home = home?;
+    for line in output.lines() {
+        let lower = line.to_lowercase();
+        if !(lower.contains("permission denied")
+            || lower.contains("read-only file system")
+            || lower.contains("operation not permitted"))
+        {
+            continue;
+        }
+        for caps in PATH.captures_iter(line) {
+            let Some(found) = (1..=4).find_map(|i| caps.get(i)) else {
+                continue;
+            };
+            let path = Path::new(found.as_str());
+            if path.starts_with(home) && !path.starts_with(root) {
+                return Some(found.as_str().to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// `command` without a final `&` (one that backgrounds, not `&&`), when it has one.
+fn strip_trailing_ampersand(command: &str) -> Option<&str> {
+    let trimmed = command.trim_end();
+    let stripped = trimmed.strip_suffix('&')?;
+    if stripped.ends_with('&') || stripped.ends_with('>') || stripped.ends_with('|') {
+        return None;
+    }
+    let stripped = stripped.trim_end();
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// Why a command with `pkill -f <pattern>` ended by a signal: `-f` matches whole command
+/// lines, the shell running the command has the pattern in its own, so pkill kills it.
+fn self_kill_note(command: &str) -> Option<String> {
+    let after = command.split("pkill").nth(1)?;
+    let args = after.split(['|', ';', '&', '\n']).next()?;
+    let mut full = false;
+    let mut pattern = None;
+    for word in args.split_whitespace() {
+        if let Some(flags) = word.strip_prefix('-') {
+            full |= !flags.starts_with('-') && flags.contains('f') || flags == "-full";
+        } else if pattern.is_none() {
+            pattern = Some(word.trim_matches(['"', '\'']));
+        }
+    }
+    let pattern = pattern.filter(|p| !p.is_empty())?;
+    full.then(|| {
+        format!(
+            "`pkill -f {pattern}` matched this command's own shell (its text contains \
+             \"{pattern}\") and killed it: that's the signal, not a failure to kill. Use \
+             `pkill -x <name>` for an exact process name, or `kill <pid>` with the pid from \
+             `ps`; a background shell stops with kill_shell."
+        )
+    })
+}
+
+/// The short line shown in the window for a command moved to the background.
+fn shown_detail(id: &str, timeout: u64) -> String {
+    format!("Still running after {timeout}s; moved to the background as {id}.")
+}
+
 /// PATH for shell commands: the user's, plus the built-in `rg` when ripgrep isn't installed.
 fn shell_path() -> std::ffi::OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -1202,6 +1406,12 @@ fn shell_path() -> std::ffi::OsString {
 
 async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let command = str_arg(input, "command").ok_or_else(|| anyhow::anyhow!("missing command"))?;
+    // `./server &` in a plain call: the shell exits at once but the server holds its
+    // output open, so the call would wait out its timeout. Run it as a background shell.
+    let (command, ampersand) = match strip_trailing_ampersand(command) {
+        Some(stripped) => (stripped, true),
+        None => (command, false),
+    };
     let workdir = str_arg(input, "workdir")
         .map(|d| resolve(&ctx.cwd, d))
         .unwrap_or_else(|| ctx.cwd.clone());
@@ -1213,7 +1423,11 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
 
     // In the sandbox, bash runs under bwrap: the project writable, the rest read-only.
     let root = crate::context::project_root(&ctx.cwd);
+    // `[shell]` can send commands to a container or another machine instead.
+    let remote = ctx.config.shell.argv(command, &workdir, &root)?;
+    let remote_none = remote.is_none();
     let argv: Vec<String> = match &ctx.sandbox {
+        _ if remote.is_some() => remote.unwrap_or_default(),
         Some(sandbox) if sandbox.active() => crate::policy::sandboxed(command, sandbox, &root)
             .ok_or_else(|| anyhow::anyhow!("the sandbox (bwrap) could not be started"))?,
         Some(sandbox) if sandbox.forced => {
@@ -1221,6 +1435,30 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         }
         _ => crate::procs::shell_argv(command),
     };
+    if ampersand {
+        let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
+        // A moment for it to start, so the model sees "listening on…" or the error.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let early = crate::background::output(&id, &ctx.session_id, None).unwrap_or_default();
+        return Ok(ToolOutput::ok(
+            format!(
+                "The command ended with `&`, so it was started as background shell {id} \
+                 (the same as `run_in_background: true`). It is running: don't start it again.\n\n\
+                 Its first output:\n{}\n\nRead more with bash_output (shell_id \"{id}\"); stop it \
+                 with kill_shell.",
+                if early.trim().is_empty() {
+                    "(nothing yet)"
+                } else {
+                    early.trim()
+                }
+            ),
+            ToolMeta {
+                kind: DisplayKind::Shell,
+                title: format!("$ {command} (background {id})"),
+                ..Default::default()
+            },
+        ));
+    }
     if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
         let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
         return Ok(ToolOutput::ok(
@@ -1239,7 +1477,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .env("CRACK", "1")
+        .env("MAGE", "1")
         .env("PATH", shell_path())
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
@@ -1248,38 +1486,69 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     crate::procs::own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let mut group = KillGroup::new(child.id());
-    let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = child.stderr.take().expect("piped");
-    let collect = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let (a, b, status) = tokio::join!(
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-            child.wait()
-        );
-        a?;
-        b?;
-        anyhow::Ok((out, err, status?))
+    // Output is pumped into memory by tasks of its own, so a command still running at
+    // the timeout can be handed, output and all, to the background shells.
+    use crate::background::{SharedSink, Sink, drain, pump};
+    let out_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
+    let err_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
+    let out_task = tokio::spawn(pump(child.stdout.take().expect("piped"), out_sink.clone()));
+    let err_task = tokio::spawn(pump(child.stderr.take().expect("piped"), err_sink.clone()));
+    let finished = async {
+        let status = child.wait().await?;
+        // The pipes close when the command (and anything holding them) exits.
+        let _ = out_task.await;
+        let _ = err_task.await;
+        anyhow::Ok(status)
     };
-    let (text, code, timed_out) =
-        match tokio::time::timeout(Duration::from_secs(timeout), collect).await {
-            Ok(result) => {
-                let (out, err, status) = result?;
-                // Finished: leave anything it started in the background alone.
-                group.0 = None;
-                let mut text = String::from_utf8_lossy(&out).into_owned();
-                let err = String::from_utf8_lossy(&err);
-                if !err.trim().is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&err);
+    let waited = tokio::time::timeout(Duration::from_secs(timeout), finished).await;
+    let (text, code) = match waited {
+        Ok(result) => {
+            let status = result?;
+            let (out, err) = (drain(&out_sink), drain(&err_sink));
+            // Finished: leave anything it started in the background alone.
+            group.0 = None;
+            let mut text = String::from_utf8_lossy(&out).into_owned();
+            let err = String::from_utf8_lossy(&err);
+            if !err.trim().is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
                 }
-                (text, status.code(), false)
+                text.push_str(&err);
             }
-            Err(_) => (String::new(), None, true),
-        };
+            (text, status.code())
+        }
+        Err(_) => {
+            // Still running: a server, a watcher or a long build. Keep it going in
+            // the background instead of killing it.
+            group.0 = None;
+            group.1 = None;
+            let (id, so_far) =
+                crate::background::adopt(child, &[&out_sink, &err_sink], command, &ctx.session_id)?;
+            let so_far = truncate_middle(so_far.trim_end(), MAX_OUTPUT);
+            let shown = if so_far.trim().is_empty() {
+                "(no output yet)".to_owned()
+            } else {
+                so_far
+            };
+            return Ok(ToolOutput::ok(
+                format!(
+                    "Still running after {timeout}s, so it was moved to the background as \
+                         {id} instead of being stopped. It is running now: do not start it \
+                         again, and don't kill it unless the user asks. A server keeps running \
+                         like this; that is normal.\n\nOutput so far:\n{shown}\n\n\
+                         Read new output with bash_output (shell_id \"{id}\"); stop it with \
+                         kill_shell. Next time, start servers and watchers with \
+                         `run_in_background: true`."
+                ),
+                ToolMeta {
+                    kind: DisplayKind::Shell,
+                    title: format!("$ {command} (still running: background {id})"),
+                    detail: Some(shown_detail(&id, timeout)),
+                    ..Default::default()
+                },
+            ));
+        }
+    };
     // Long build and test logs: errors, warnings and the summary, with the rest saved.
     let text = match ctx.trim_output.then(|| crate::noise::trim(&text)).flatten() {
         Some(trimmed) => trimmed,
@@ -1287,16 +1556,37 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     };
     let text = truncate_middle(text.trim_end(), MAX_OUTPUT);
     let mut content = text.clone();
-    if timed_out {
-        content = format!("Command timed out after {timeout}s and was killed.");
-    } else if code != Some(0) {
+    if code != Some(0) {
         content.push_str(&format!(
             "\n\n(exit code {})",
             code.map_or("signal".to_owned(), |c| c.to_string())
         ));
     }
+    if code.is_none()
+        && let Some(note) = self_kill_note(command)
+    {
+        content.push_str(&format!("\n\n[mage] {note}"));
+    }
+    // A write the sandbox refused: the model can't fix it from here, and left alone it
+    // tries workaround after workaround. The turn stops and the user is asked to run it.
+    let sandboxed = remote_none && ctx.sandbox.as_ref().is_some_and(|s| s.active());
+    // Not only failed commands: `rustup default stable || echo failed` exits 0.
+    if sandboxed && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref()) {
+        content.push_str(&format!(
+            "\n\n[mage] {SANDBOX_BLOCKED} this command tried to change {path}, outside the \
+             project, and the sandbox only lets commands write inside it. It is not a real \
+             permission problem, and there is no workaround from inside: don't try again. Your \
+             tools are off for your next reply, which ends the turn. In it, tell the user \
+             briefly: what you were trying to achieve and why it needs {path}; then the exact \
+             command or commands they should run themselves, in a ```bash code block. Give the \
+             proper way to do it (the tool's own command, e.g. `rustup default stable`), not a \
+             hand-edited file or the command that just failed. Say they can run it in a \
+             terminal or in this prompt with `!` in front (those commands aren't sandboxed), \
+             and to say \"continue\" afterwards."
+        ));
+    }
     Ok(ToolOutput {
-        is_error: timed_out,
+        is_error: false,
         meta: ToolMeta {
             kind: DisplayKind::Shell,
             title: format!("$ {command}"),
@@ -1717,7 +2007,7 @@ async fn webfetch(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
     let response = ctx
         .http
         .get(url)
-        .header("user-agent", "crack/0.1 (+https://github.com)")
+        .header("user-agent", "mage/0.1 (+https://github.com)")
         .timeout(Duration::from_secs(30))
         .send()
         .await?;
@@ -1916,6 +2206,15 @@ async fn run_mcp(
     })
 }
 
+/// `- ` before each line.
+fn bullets(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| format!("- {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let memories = crate::memory::get();
     let project = crate::memory::project_key(&ctx.cwd);
@@ -1939,6 +2238,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
             if let Some(id) = input.get("id").and_then(Value::as_i64) {
                 memories.revise(&project, id, text, true)?;
                 crate::learn::wrote_memory(&ctx.session_id);
+                crate::memory_service::remember(&ctx.config.memory_service, &project, text);
                 return Ok(ToolOutput::ok(
                     format!("Updated memory #{id}. The user can review it in the Memory panel."),
                     ToolMeta {
@@ -1957,6 +2257,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                 true,
             )?;
             crate::learn::wrote_memory(&ctx.session_id);
+            crate::memory_service::remember(&ctx.config.memory_service, &scope, text);
             Ok(ToolOutput::ok(
                 format!(
                     "Saved as #{id} ({kind}{}). The user can review it in the Memory panel.",
@@ -2092,6 +2393,53 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn trailing_ampersands_and_pkill_self_matches_are_recognised() {
+        assert_eq!(strip_trailing_ampersand("./server &"), Some("./server"));
+        assert_eq!(
+            strip_trailing_ampersand("cd b && ./server 2>&1 & "),
+            Some("cd b && ./server 2>&1")
+        );
+        assert_eq!(strip_trailing_ampersand("make && make test"), None);
+        assert_eq!(strip_trailing_ampersand("echo hi >&"), None);
+        assert_eq!(strip_trailing_ampersand("&"), None);
+        let note = self_kill_note("pkill -9 -f image_host 2>/dev/null; sleep 0.5").unwrap();
+        assert!(note.contains("`pkill -f image_host` matched"), "{note}");
+        assert!(self_kill_note("pkill -9 -f \"./target/debug/image_host\"").is_some());
+        assert_eq!(self_kill_note("pkill -x image_host"), None);
+        assert_eq!(self_kill_note("cargo test"), None);
+    }
+
+    #[test]
+    fn writes_the_sandbox_refused_are_told_apart_from_real_permission_errors() {
+        let (root, home) = (
+            Path::new("/home/zac/work/site"),
+            Some(Path::new("/home/zac")),
+        );
+        let rustup = "info: using existing install for stable\nerror: could not write settings file: '/home/zac/.rustup/settings.toml': Permission denied (os error 13)";
+        assert_eq!(
+            sandbox_blocked(rustup, root, home).as_deref(),
+            Some("/home/zac/.rustup/settings.toml")
+        );
+        let touch = "touch: cannot touch '/home/zac/.cargo/config.toml': Read-only file system";
+        assert!(sandbox_blocked(touch, root, home).is_some());
+        // Inside the project, read-only system places, or no error: not the sandbox.
+        let inside = "cp: cannot create '/home/zac/work/site/out': Permission denied";
+        assert_eq!(sandbox_blocked(inside, root, home), None);
+        assert_eq!(
+            sandbox_blocked(
+                "rm: cannot remove '/nix/store/x': Read-only file system",
+                root,
+                home
+            ),
+            None
+        );
+        assert_eq!(
+            sandbox_blocked("wrote /home/zac/.rustup/settings.toml", root, home),
+            None
+        );
+    }
+
+    #[test]
     fn mcp_search_finds_tools_by_what_they_do() {
         let tool = |server: &str, name: &str, description: &str| crate::mcp::McpTool {
             server: server.into(),
@@ -2177,7 +2525,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn edit_requires_unique_match_and_reports_diff() {
-        let dir = std::env::temp_dir().join(format!("crack-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("f.txt"), "a\nb\na\n").unwrap();
         let ctx = ctx(&dir);

@@ -1,10 +1,10 @@
-//! Scheduled jobs: a prompt run on a schedule, or once later, while crack is open.
+//! Scheduled jobs: a prompt run on a schedule, or once later, while mage is open.
 //!
-//! Jobs live in crack's database. The window checks every half minute for jobs that
-//! are due and runs each as a headless turn (`crack run`) in a session of its own in
+//! Jobs live in mage's database. The window checks every half minute for jobs that
+//! are due and runs each as a headless turn (`mage run`) in a session of its own in
 //! the job's project, then shows a desktop notification. A job that came due while
-//! crack was closed runs once when it next opens (saying it's late), unless it's
-//! marked to skip missed runs. Nothing runs while crack is closed.
+//! mage was closed runs once when it next opens (saying it's late), unless it's
+//! marked to skip missed runs. Nothing runs while mage is closed.
 //!
 //! Schedules: cron syntax (`0 9 * * 1-5`), or `every 30m`, `daily at 09:00`,
 //! `weekdays at 9:00`, `mondays at 14:30`, `in 2h`, `at 2026-12-01 09:00`.
@@ -56,7 +56,7 @@ pub struct Job {
     pub next: Option<i64>,
     #[serde(default)]
     pub last: Option<i64>,
-    /// A run missed while crack was closed is skipped rather than run late.
+    /// A run missed while mage was closed is skipped rather than run late.
     #[serde(default)]
     pub skip_missed: bool,
 }
@@ -215,7 +215,7 @@ pub fn remove(id: &str) -> bool {
 }
 
 /// Takes the jobs due at `now` (claiming them, so another window doesn't also run
-/// them) and moves each one's next time on. A run missed while crack was closed is
+/// them) and moves each one's next time on. A run missed while mage was closed is
 /// returned as late, or skipped for `skip_missed` jobs.
 pub fn take_due(now: DateTime<Local>) -> Vec<(Job, bool)> {
     let mut jobs = load();
@@ -240,7 +240,7 @@ fn due_now(
         if next > now.timestamp() {
             continue;
         }
-        // Late: due more than two minutes ago (crack was closed, or the machine asleep).
+        // Late: due more than two minutes ago (mage was closed, or the machine asleep).
         let late = now.timestamp() - next > 120;
         changed = true;
         job.next = if one_off(&job.when) {
@@ -266,7 +266,7 @@ fn due_now(
     (due, changed)
 }
 
-/// Only one crack process runs a given occurrence of a job.
+/// Only one mage process runs a given occurrence of a job.
 fn claim(id: &str, occurrence: i64) -> bool {
     let dir = crate::config::data_dir().join("schedule-runs");
     let _ = std::fs::create_dir_all(&dir);
@@ -279,7 +279,7 @@ fn claim(id: &str, occurrence: i64) -> bool {
 
 /// The command that runs a job: a headless turn in its project, titled for the job.
 pub fn command(job: &Job, late: bool) -> std::process::Command {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("crack"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
     let mut command = std::process::Command::new(exe);
     command.arg("-C").arg(&job.project).arg("run");
     if let Some(model) = &job.model {
@@ -295,7 +295,7 @@ pub fn command(job: &Job, late: bool) -> std::process::Command {
     ]);
     let prompt = if late {
         format!(
-            "{}\n\n(This scheduled job is running late: it came due while crack was closed.)",
+            "{}\n\n(This scheduled job is running late: it came due while mage was closed.)",
             job.prompt
         )
     } else {
@@ -331,7 +331,7 @@ pub fn describe(job: &Job) -> String {
 pub fn spec() -> crate::providers::ToolSpec {
     crate::providers::ToolSpec {
         name: "schedule".into(),
-        description: "Schedule a prompt to run later in this project, while crack is open: once (`in 2h`, \
+        description: "Schedule a prompt to run later in this project, while mage is open: once (`in 2h`, \
             `at 2026-12-01 09:00`) or repeatedly (`every 30m`, `daily at 09:00`, `weekdays at 9:00`, \
             `mondays at 14:30`, or cron syntax). It runs as its own session and the user gets a \
             notification. The user approves each job. Use it when they ask for something to happen \
@@ -340,7 +340,7 @@ pub fn spec() -> crate::providers::ToolSpec {
         schema: serde_json::json!({"type": "object", "properties": {
             "when": {"type": "string"},
             "prompt": {"type": "string", "description": "What to do then, complete on its own (it starts a fresh session)."},
-            "skip_missed": {"type": "boolean", "description": "Skip a run missed while crack was closed instead of running it late."}
+            "skip_missed": {"type": "boolean", "description": "Skip a run missed while mage was closed instead of running it late."}
         }, "required": ["when", "prompt"]}),
     }
 }
@@ -383,7 +383,7 @@ mod tests {
         });
         assert!(changed);
         let ids: Vec<(&str, bool)> = due.iter().map(|(j, late)| (j.id.as_str(), *late)).collect();
-        // On time, late (crack was closed), and the one-off; the skip_missed one isn't run.
+        // On time, late (mage was closed), and the one-off; the skip_missed one isn't run.
         assert_eq!(ids, [("j1", false), ("j2", true), ("j4", false)]);
         assert_eq!(claimed, ["j1", "j2", "j4"]);
         let next = |id: &str| jobs.iter().find(|j| j.id == id).and_then(|j| j.next);

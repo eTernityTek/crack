@@ -33,6 +33,10 @@ pub(super) struct Running {
     pub started: Instant,
     /// When the model last sent anything; a long gap shows a "working" row.
     pub last_event: Instant,
+    /// When the current tool call (or model request) began, for the status line.
+    pub step_started: Instant,
+    /// When the turn began compacting the conversation, while it does.
+    pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
     pub asides: Arc<Mutex<Vec<String>>>,
 }
@@ -80,6 +84,21 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "The web UI: copy its link (it starts if it's off; Settings turns it off)",
         &["browser-ui", "serve"],
     ),
+    (
+        "kanban",
+        "Open the kanban (autokan): boards, cards, Send To Agent",
+        &["board", "tasks", "cards", "autokan"],
+    ),
+    (
+        "voice",
+        "The voice assistant: /voice on (say the wake word, then ask), /voice off",
+        &["talk", "speak", "wake word", "microphone"],
+    ),
+    (
+        "stats",
+        "Usage over time: spending and tokens by day, model and project (/stats 7, /stats all)",
+        &["analytics", "spending", "costs"],
+    ),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
         "editor",
@@ -98,7 +117,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "loop",
-        "Loop: send a prompt every so often while crack is open: /loop 10m <prompt>, /loop stop",
+        "Loop: send a prompt every so often while mage is open: /loop 10m <prompt>, /loop stop",
         &[],
     ),
     (
@@ -154,7 +173,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "memory",
-        "Memory: what crack remembers about this project",
+        "Memory: what mage remembers about this project",
         &["memories"],
     ),
     (
@@ -169,7 +188,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "import",
-        "Import a session: /import <file> (crack JSON, a Claude Code or Codex log), /import claude-code or /import codex",
+        "Import a session: /import <file> (mage JSON, a Claude Code or Codex log), /import claude-code or /import codex",
         &[],
     ),
     (
@@ -197,7 +216,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Remember something for future sessions: /remember <text>",
         &[],
     ),
-    ("export-memory", "Export memories to .crack/MEMORY.md", &[]),
+    ("export-memory", "Export memories to .mage/MEMORY.md", &[]),
     (
         "commit",
         "Commit: the model drafts a message from the diff, you approve",
@@ -237,7 +256,7 @@ const PLACEHOLDERS: [&str; 3] = [
     "Fix broken tests",
 ];
 
-pub struct CrackView {
+pub struct MageView {
     pub(super) ws: Workspace,
     pub(super) selection: Selection,
     pub(super) session: Session,
@@ -259,6 +278,14 @@ pub struct CrackView {
     /// The terminal pane, and whether it shows.
     pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
     pub(super) terminal_open: bool,
+    /// The analytics view, while it's open.
+    pub(super) stats: Option<super::stats::Stats>,
+    /// Listening and speaking.
+    pub(super) voice: super::voice::Voice,
+    /// The kanban view (made the first time it's shown), and whether it's showing.
+    #[cfg(feature = "kanban")]
+    pub(super) kanban: Option<Entity<super::kanban::KanbanView>>,
+    pub(super) showing_kanban: bool,
     /// Players for the videos in the transcript, by file.
     pub(super) players:
         std::cell::RefCell<HashMap<std::path::PathBuf, Entity<super::video::VideoPlayer>>>,
@@ -266,6 +293,8 @@ pub struct CrackView {
     #[cfg(feature = "web-ui")]
     pub(super) web: Option<crate::web::Server>,
     pub(super) esc_armed: Option<Instant>,
+    /// A /compact in progress: when it began, and how to stop it.
+    pub(super) compacting: Option<(Instant, tokio::task::AbortHandle)>,
     /// ctrl-d was pressed once; a second press within 2s closes the tab.
     pub(super) close_armed: Option<Instant>,
     /// Showing the first-run welcome on the start screen.
@@ -325,12 +354,14 @@ pub struct CrackView {
     pub(super) skill_target: Option<std::path::PathBuf>,
     pub(super) extension_target: Option<String>,
     pub(super) plugin_approval: Option<super::extensions::PluginApproval>,
-    /// Sessions whose last turn crack didn't finish: (id, title).
+    /// Sessions whose last turn mage didn't finish: (id, title).
     pub(super) interrupted: Vec<(String, String)>,
     /// Project files for `@` suggestions, and when they were listed.
     file_cache: Option<(Instant, std::sync::Arc<Vec<String>>)>,
     /// The setting whose choices are open.
     pub(super) settings_target: Option<String>,
+    /// The Settings page, while it's open.
+    pub(super) settings_page: Option<super::settings_page::Page>,
     /// Images to send with the next message.
     pub(super) attachments: Vec<super::attach::Attachment>,
     recent_models: Vec<String>,
@@ -348,7 +379,7 @@ pub struct CrackView {
     _subscription: Subscription,
 }
 
-impl CrackView {
+impl MageView {
     pub fn new(
         ws: Workspace,
         selection: Selection,
@@ -406,6 +437,7 @@ impl CrackView {
             follow: true,
             running: None,
             esc_armed: None,
+            compacting: None,
             close_armed: None,
             text_selection: Default::default(),
             queued: Vec::new(),
@@ -420,6 +452,11 @@ impl CrackView {
             warm_generation: 0,
             terminal: None,
             terminal_open: false,
+            stats: None,
+            voice: Default::default(),
+            #[cfg(feature = "kanban")]
+            kanban: None,
+            showing_kanban: false,
             players: Default::default(),
             #[cfg(feature = "web-ui")]
             web: None,
@@ -453,6 +490,7 @@ impl CrackView {
             file_cache: None,
             attachments: Vec::new(),
             settings_target: None,
+            settings_page: None,
             recent_models,
             discovering: false,
             window_title: String::new(),
@@ -481,7 +519,7 @@ impl CrackView {
             .await;
         });
         view.connect_mcp(None, cx);
-        // Turns that were running when crack last stopped: repair them before any tab
+        // Turns that were running when mage last stopped: repair them before any tab
         // loads them, then offer to continue.
         let interrupted = crate::recovery::interrupted(&crate::memory::project_key(&view.ws.cwd));
         let mut repaired = Vec::new();
@@ -595,12 +633,16 @@ impl CrackView {
     /// Reads the branch and changed files for the sidebar, in the background.
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         let cwd = self.ws.cwd.clone();
-        if !cwd.ancestors().any(|d| d.join(".git").exists()) {
+        let hg = crate::hg::is_hg_repo(&cwd);
+        if !hg && !cwd.ancestors().any(|d| d.join(".git").exists()) {
             return;
         }
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
         let task = crate::runtime::spawn(async move {
             let sandbox = sandbox.active().then_some(sandbox);
+            if hg {
+                return crate::hg::status_in(&cwd, sandbox.as_ref()).await;
+            }
             crate::git::run_in(
                 &cwd,
                 sandbox.as_ref(),
@@ -957,7 +999,7 @@ impl CrackView {
     }
 
     /// Runs a slash command. Returns false when `name` isn't one (it may be a skill).
-    fn run_command(
+    pub(super) fn run_command(
         &mut self,
         name: &str,
         args: &str,
@@ -1029,6 +1071,20 @@ impl CrackView {
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
             Some("goal") => self.goal_command(args, cx),
+            Some("kanban") | Some("board") => {
+                #[cfg(feature = "kanban")]
+                self.show_kanban(true, window, cx);
+                #[cfg(not(feature = "kanban"))]
+                self.show_toast("This build of mage has no kanban.", true, cx);
+            }
+            Some("voice") => self.voice_command(args, window, cx),
+            Some("stats") => {
+                let days = args
+                    .split_whitespace()
+                    .find_map(|a| a.trim_end_matches('d').parse().ok())
+                    .unwrap_or(30);
+                self.open_stats(days, args.contains("all"), cx)
+            }
             #[cfg(feature = "web-ui")]
             Some("web") => self.web_command(cx),
             Some("editor") => self.open_editor(cx),
@@ -1086,7 +1142,7 @@ impl CrackView {
             Some("export") => self.export_session(args, cx),
             Some("import") => self.import_session(args, window, cx),
             Some("move") => self.move_session(args, cx),
-            Some("settings") => self.open_picker(PickerKind::Settings, window, cx),
+            Some("settings") => self.open_settings_page(window, cx),
             Some("usage") => {
                 let project = crate::memory::project_key(&self.ws.cwd);
                 let report = crate::usage::report(30, Some(&project));
@@ -1197,7 +1253,7 @@ impl CrackView {
             self.show_toast("This is a subagent's transcript, so it's read-only. Open a new tab (ctrl-x t) to keep working.", true, cx);
             return;
         }
-        // Skills crack learned since the last turn are on offer from this one.
+        // Skills mage learned since the last turn are on offer from this one.
         self.ws.refresh_skills();
         // A code review only reads: it runs as the Plan agent whatever is selected.
         let mut selection = self.selection.clone();
@@ -1212,7 +1268,7 @@ impl CrackView {
                 if !config.hooks.untrusted().is_empty() && !self.hooks_warned {
                     self.hooks_warned = true;
                     self.show_toast(
-                        "This project has hooks that won't run until you trust them: ctrl-p \u{2192} Trust project hooks",
+                        "This project has hooks that won't run until you trust them: Settings (ctrl-,) \u{2192} Project \u{2192} Project hooks",
                         true,
                         cx,
                     );
@@ -1281,6 +1337,8 @@ impl CrackView {
             asides,
             started: Instant::now(),
             last_event: Instant::now(),
+            step_started: Instant::now(),
+            compacting: None,
         });
 
         // Events belong to the tab that started the turn, even after switching away.
@@ -1337,6 +1395,16 @@ impl CrackView {
         self.session.apply(&event, agent, model);
         if let Some(running) = self.running.as_mut() {
             running.last_event = Instant::now();
+            running.compacting = match event {
+                AgentEvent::Compacting => Some(Instant::now()),
+                _ => None,
+            };
+            if matches!(
+                event,
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            ) {
+                running.step_started = Instant::now();
+            }
         }
         if let AgentEvent::Done { interrupted, .. } = event {
             // Notes the turn ended before reading go first in the queue.
@@ -1345,6 +1413,9 @@ impl CrackView {
                 self.queued.splice(0..0, left);
             }
             crate::recovery::clear(&self.session.id);
+            if !interrupted {
+                self.speak_answer(cx);
+            }
             self.keep_cache_warm(cx);
             self.refresh_git(cx);
             self.esc_armed = None;
@@ -1426,7 +1497,7 @@ impl CrackView {
                             if ok { "finished" } else { "failed" }
                         );
                         let _ = std::process::Command::new("notify-send")
-                            .args(["--app-name=crack", &heading, &summary])
+                            .args(["--app-name=mage", &heading, &summary])
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())
@@ -1452,9 +1523,12 @@ impl CrackView {
     /// `!command`: runs it now (as the user's own command: no approval, but in the
     /// sandbox), shows it, and keeps its output for the next message.
     fn run_user_shell(&mut self, command: String, cx: &mut Context<Self>) {
-        let ctx = self
+        let mut ctx = self
             .ws
             .tool_context(&self.session.id, self.todos.clone(), None);
+        // `!command` is the user's own command, as in their terminal: not sandboxed (the
+        // fix for something the sandbox stopped the model doing is to run it here).
+        ctx.sandbox = None;
         let id = format!("user-shell-{}", uuid::Uuid::new_v4().simple());
         let input = serde_json::json!({"command": command, "description": "run from the prompt"});
         self.session.entries.push(Entry::Tool {
@@ -1564,6 +1638,10 @@ impl CrackView {
     /// Starts or stops the web UI; when it starts, `announce` copies its link.
     #[cfg(feature = "web-ui")]
     pub(super) fn set_web_ui(&mut self, on: bool, announce: bool, cx: &mut Context<Self>) {
+        if on && crate::org::get().disables("web_ui") {
+            self.show_toast(crate::org::get().refusal("The web UI"), true, cx);
+            return;
+        }
         if !on {
             if let Some(server) = self.web.take() {
                 server.stop();
@@ -1620,10 +1698,50 @@ impl CrackView {
         }
     }
 
+    /// Whether the left bar (mage / kanban) shows.
+    pub(super) fn kanban_bar(&self) -> bool {
+        cfg!(feature = "kanban") && crate::state::State::load().kanban == Some(true)
+    }
+
+    /// Switches between mage and the kanban (from the left bar).
+    #[cfg(feature = "kanban")]
+    pub(super) fn show_kanban(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.showing_kanban = show;
+        if show {
+            let server = self.ws.config.kanban_server.clone();
+            let workspace = cx.entity().downgrade();
+            let view = self
+                .kanban
+                .get_or_insert_with(|| {
+                    cx.new(|cx| super::kanban::KanbanView::new(workspace, server, cx))
+                })
+                .clone();
+            window.focus(&view.focus_handle(cx));
+        } else {
+            self.focus_prompt(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Send To Agent from the kanban: mage takes the column's cards in a new tab.
+    #[cfg(feature = "kanban")]
+    pub(crate) fn start_from_kanban(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_kanban(false, window, cx);
+        if !self.session.is_empty() && !self.new_tab(window, cx) {
+            return;
+        }
+        self.submit_text(prompt, window, cx);
+    }
+
     /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.
     pub(super) fn open_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
-        let path = std::env::temp_dir().join(format!("crack-prompt-{}.md", self.session.id));
+        let path = std::env::temp_dir().join(format!("mage-prompt-{}.md", self.session.id));
         if let Err(error) = std::fs::write(&path, &text) {
             self.show_toast(
                 format!("Couldn't write {}: {error}", path.display()),
@@ -1975,12 +2093,32 @@ impl CrackView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.diff_view.take().is_some() {
+        if self.stop_speaking()
+            || self.settings_page.take().is_some()
+            || self.stats.take().is_some()
+            || self.diff_view.take().is_some()
+        {
             cx.notify();
             return;
         }
         if !self.autocomplete.is_empty() {
             self.autocomplete.clear();
+            cx.notify();
+            return;
+        }
+        // A /compact in progress: the first press arms, the second cancels it.
+        if self.running.is_none()
+            && let Some((_, abort)) = &self.compacting
+        {
+            if self
+                .esc_armed
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            {
+                abort.abort();
+                self.esc_armed = None;
+            } else {
+                self.esc_armed = Some(Instant::now());
+            }
             cx.notify();
             return;
         }
@@ -2045,14 +2183,17 @@ impl CrackView {
             .iter()
             .position(|m| Some(m) == current.as_ref())
             .map_or(0, |i| (i + 1) % self.recent_models.len());
-        self.selection.model = Some(self.recent_models[index].clone());
+        let model = self.recent_models[index].clone();
+        crate::state::State::update(|s| s.model = Some(model.clone()));
+        self.selection.model = Some(model);
         cx.notify();
     }
 
-    fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
+    pub(super) fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
         self.recent_models.retain(|m| m != &model);
         self.recent_models.insert(0, model.clone());
         self.recent_models.truncate(8);
+        crate::state::State::update(|s| s.model = Some(model.clone()));
         self.selection.model = Some(model);
         cx.notify();
     }
@@ -2105,7 +2246,6 @@ impl CrackView {
             PickerKind::Agent => ("Select agent", self.agent_items(), false),
             PickerKind::Session => ("Sessions", self.session_items(), true),
             PickerKind::Skill => ("Skills", self.skill_items(), true),
-            PickerKind::Command => ("Commands", self.command_items(), false),
             PickerKind::Help => ("Keybindings", help_items(), false),
             PickerKind::Mcp => ("MCP servers", self.mcp_items(), true),
             PickerKind::Undo => ("Undo", self.undo_items(), true),
@@ -2120,7 +2260,7 @@ impl CrackView {
                 false,
             ),
             PickerKind::Recover => (
-                "crack closed before these finished",
+                "mage closed before these finished",
                 self.recover_items(),
                 true,
             ),
@@ -2214,9 +2354,6 @@ impl CrackView {
                     .update(cx, |input, cx| input.set_text(format!("/{id} "), cx));
                 self.autocomplete.clear();
             }
-            PickerKind::Command => {
-                self.submit_text(format!("/{id}"), window, cx);
-            }
             PickerKind::Help => {}
             PickerKind::Undo => self.confirm_rewind(&id, cx),
             PickerKind::Memory => self.open_memory(&id, window, cx),
@@ -2302,7 +2439,7 @@ impl CrackView {
             title: "Manage providers…".into(),
             description: Some("API keys, cloud sign-in, local servers".into()),
             category: Some("Connect a provider".into()),
-            footer: Some("ctrl-x p".into()),
+            footer: Some("ctrl-,".into()),
             ..Default::default()
         });
         items
@@ -2314,10 +2451,11 @@ impl CrackView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.picker = None;
+        // Providers is a section of the Settings page.
+        self.open_settings_page(window, cx);
         let ws = &self.ws;
         let dialog = cx.new(|cx| {
-            ProvidersDialog::new(
+            let mut dialog = ProvidersDialog::new(
                 ws.cwd.clone(),
                 ws.config.clone(),
                 ws.registry.clone(),
@@ -2325,16 +2463,15 @@ impl CrackView {
                 initial,
                 window,
                 cx,
-            )
+            );
+            dialog.embedded = true;
+            dialog
         });
         let subscription = cx.subscribe_in(&dialog, window, Self::on_providers_event);
         self.providers = Some((dialog, subscription));
-        cx.notify();
-    }
-
-    pub(super) fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.providers = None;
-        self.focus_prompt(window, cx);
+        if let Some(page) = self.settings_page.as_mut() {
+            page.section = "Providers";
+        }
         cx.notify();
     }
 
@@ -2346,7 +2483,7 @@ impl CrackView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ProvidersEvent::Dismiss => self.close_providers(window, cx),
+            ProvidersEvent::Dismiss => self.close_settings_page(window, cx),
             ProvidersEvent::Changed {
                 config,
                 registry,
@@ -2375,7 +2512,7 @@ impl CrackView {
         }
     }
 
-    fn effort_items(&self) -> Vec<PickerItem> {
+    pub(super) fn effort_items(&self) -> Vec<PickerItem> {
         let descriptions = [
             "Medium if the model has it, otherwise the provider's default",
             "Least thinking (OpenAI-style models)",
@@ -2398,7 +2535,7 @@ impl CrackView {
             .collect()
     }
 
-    fn agent_items(&self) -> Vec<PickerItem> {
+    pub(super) fn agent_items(&self) -> Vec<PickerItem> {
         [
             (Agent::Build, "Full tools: edit files, run commands"),
             (Agent::Plan, "Read-only: investigate and plan"),
@@ -2434,78 +2571,6 @@ impl CrackView {
                 ..Default::default()
             })
             .collect()
-    }
-
-    fn command_items(&self) -> Vec<PickerItem> {
-        let keys: HashMap<&str, &str> = [
-            ("new", "ctrl-x n"),
-            ("sessions", "ctrl-x l"),
-            ("models", "ctrl-x m"),
-            ("connect", "ctrl-x p"),
-            ("tab", "ctrl-x t"),
-            ("close", "ctrl-x w"),
-            ("effort", "ctrl-t"),
-            ("agents", "tab"),
-            ("skills", "ctrl-x k"),
-            ("copy", "ctrl-x y"),
-            ("sidebar", "ctrl-x b"),
-            ("undo", "ctrl-x u"),
-            ("redo", "ctrl-x r"),
-            ("diff", "ctrl-x d"),
-            ("settings", "ctrl-,"),
-            ("help", "ctrl-x h"),
-            ("exit", "ctrl-x q"),
-        ]
-        .into_iter()
-        .collect();
-        let group = |name: &str| match name {
-            "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close"
-            | "goal" | "loop" | "btw" => "Session",
-            "settings" => "System",
-            "models" | "effort" | "agents" | "connect" => "Agent",
-            "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
-            | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
-            | "usage" | "extensions" | "plugin" | "export" | "import" | "move" => "Session",
-            "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox" | "sandbox-network" => {
-                "Safety"
-            }
-            _ => "System",
-        };
-        let mut items: Vec<PickerItem> = COMMANDS
-            .iter()
-            .filter(|(name, _, _)| {
-                !matches!(*name, "rename" | "cd" | "btw") && command_available(name)
-            })
-            .map(|(name, description, _)| PickerItem {
-                id: name.to_string(),
-                title: description.to_string(),
-                description: Some(format!("/{name}")),
-                category: Some(group(name).into()),
-                footer: keys.get(name).map(|k| k.to_string()),
-                ..Default::default()
-            })
-            .collect();
-        // MCP prompts run as `/server:prompt`.
-        for prompt in self.ws.mcp.prompts() {
-            let command = prompt.command();
-            items.push(PickerItem {
-                title: if prompt.description.is_empty() {
-                    format!("{} prompt from {}", prompt.name, prompt.server)
-                } else {
-                    prompt.description.lines().next().unwrap_or("").to_owned()
-                },
-                description: Some(format!("/{command}")),
-                id: command,
-                category: Some("MCP".into()),
-                ..Default::default()
-            });
-        }
-        items.sort_by_key(|i| {
-            ["Session", "Agent", "Safety", "Project", "MCP", "System"]
-                .iter()
-                .position(|g| Some(*g) == i.category.as_deref())
-        });
-        items
     }
 }
 
@@ -2572,10 +2637,10 @@ pub(super) fn humantime(every: Duration) -> String {
     }
 }
 
-/// The command that edits `path` and returns when the editor closes: $CRACK_EDITOR,
+/// The command that edits `path` and returns when the editor closes: $MAGE_EDITOR,
 /// $VISUAL or $EDITOR, in a terminal window when it's a terminal editor.
 fn editor_command(path: &std::path::Path) -> Option<Vec<String>> {
-    let editor = ["CRACK_EDITOR", "VISUAL", "EDITOR"]
+    let editor = ["MAGE_EDITOR", "VISUAL", "EDITOR"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|e| !e.trim().is_empty()))?;
     let on_path = |name: &str| {
@@ -2701,18 +2766,18 @@ fn save_history(history: &[String]) {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Keeps the window title in step with the session and directory. GPUI's Wayland
     /// backend ignores the title given when the window opens, so it is set here.
     pub(super) fn sync_window_title(&mut self, window: &mut Window) {
-        let crack = match crate::config::profile() {
-            Some(profile) => format!("crack ({profile})"),
-            None => "crack".to_owned(),
+        let mage = match crate::config::profile() {
+            Some(profile) => format!("mage ({profile})"),
+            None => "mage".to_owned(),
         };
         let title = if self.session.is_empty() {
-            format!("{crack} — {}", self.ws.short_cwd())
+            format!("{mage} — {}", self.ws.short_cwd())
         } else {
-            format!("{} — {crack} — {}", self.session.title, self.ws.short_cwd())
+            format!("{} — {mage} — {}", self.session.title, self.ws.short_cwd())
         };
         if title != self.window_title {
             window.set_window_title(&title);
@@ -2721,7 +2786,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Remembers the window's size for the next launch, once resizing settles.
     fn on_window_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (bounds, maximized) = match window.window_bounds() {
@@ -2753,7 +2818,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Connects the MCP servers (or one of them) in the background.
     pub(super) fn connect_mcp(&mut self, server: Option<String>, cx: &mut Context<Self>) {
         let hub = self.ws.mcp.clone();
@@ -2855,7 +2920,7 @@ impl CrackView {
             items.push(PickerItem {
                 title: "No MCP servers configured".into(),
                 description: Some(
-                    "Add [mcp.<name>] to ~/.config/crack/config.toml or a .mcp.json to the project"
+                    "Add [mcp.<name>] to ~/.config/mage/config.toml or a .mcp.json to the project"
                         .into(),
                 ),
                 disabled: true,
@@ -2882,7 +2947,7 @@ pub(super) struct TabState {
     pub queued: Vec<String>,
 }
 
-impl CrackView {
+impl MageView {
     /// Takes the active tab's state out of the view, leaving a blank one in place.
     fn stash_active(&mut self, cx: &mut Context<Self>) -> TabState {
         let draft = self.input.read(cx).text().to_owned();
@@ -3118,6 +3183,16 @@ impl CrackView {
         state.session.apply(&event, agent, model);
         if let Some(running) = state.running.as_mut() {
             running.last_event = Instant::now();
+            running.compacting = match event {
+                AgentEvent::Compacting => Some(Instant::now()),
+                _ => None,
+            };
+            if matches!(
+                event,
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            ) {
+                running.step_started = Instant::now();
+            }
         }
         if let AgentEvent::Done { .. } = event {
             if let Some(running) = state.running.take() {
@@ -3170,12 +3245,37 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Saves a tab's session (whatever changed since its last save).
     /// Summarizes the active tab's conversation now (`/compact`).
     fn compact_now(&mut self, cx: &mut Context<Self>) {
-        if self.running.is_some() {
-            self.show_toast("Wait for the reply to finish, then compact.", true, cx);
+        if let Some(running) = &self.running {
+            let doing = match self.session.entries.last() {
+                Some(Entry::Tool { meta, .. }) => {
+                    format!(
+                        "`{}` has been running",
+                        meta.title.chars().take(80).collect::<String>()
+                    )
+                }
+                _ => "The reply has been running".to_owned(),
+            };
+            let note = format!(
+                "Can't compact yet: {doing} for {}s. Press Esc to stop the turn, then /compact.",
+                running.step_started.elapsed().as_secs()
+            );
+            let agent = self.selection.agent;
+            let model = self.selection.model.clone().unwrap_or_default();
+            self.session
+                .apply(&crate::agent::AgentEvent::Notice(note), agent, &model);
+            cx.notify();
+            return;
+        }
+        if self.compacting.is_some() {
+            self.show_toast(
+                "Already compacting: see the line above the prompt.",
+                false,
+                cx,
+            );
             return;
         }
         if self.session.messages.len() < 2 {
@@ -3196,7 +3296,6 @@ impl CrackView {
             .context_tokens
             .max(crate::agent::estimate_tokens(&history));
         let client = self.ws.http.clone();
-        self.show_toast("Compacting the conversation…", false, cx);
         let session_id = self.session.id.clone();
         let cwd = self.ws.cwd.clone();
         let task = crate::runtime::spawn(async move {
@@ -3204,9 +3303,24 @@ impl CrackView {
             let cost = crate::agent::log_usage(&config, &session_id, &cwd, &usage);
             anyhow::Ok((messages, cost))
         });
+        self.compacting = Some((Instant::now(), task.abort_handle()));
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let Ok(result) = task.await else { return };
+            let Ok(result) = task.await else {
+                // Cancelled with Esc (or the task failed to run).
+                let _ = this.update(cx, |view, cx| {
+                    view.compacting = None;
+                    view.show_toast(
+                        "Compaction cancelled; the conversation is unchanged.",
+                        false,
+                        cx,
+                    );
+                    cx.notify();
+                });
+                return;
+            };
             let _ = this.update(cx, |view, cx| {
+                view.compacting = None;
                 let mut cost = None;
                 let event = match result {
                     Ok((messages, spent)) => {
@@ -3249,14 +3363,14 @@ impl CrackView {
     }
 }
 
-/// The sessions open in tabs for one project, saved when crack quits.
+/// The sessions open in tabs for one project, saved when mage quits.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct OpenTabs {
     sessions: Vec<String>,
     active: Option<String>,
 }
 
-impl CrackView {
+impl MageView {
     fn tabs_key(&self) -> String {
         format!("tabs:{}", context::project_root(&self.ws.cwd).display())
     }
@@ -3332,7 +3446,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Deletes a saved session from the Sessions picker. A session open in a tab is
     /// closed first; one with a running turn is left alone.
     fn delete_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3379,7 +3493,7 @@ pub(super) fn command_available(name: &str) -> bool {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn on_approval_request(
         &mut self,
         tab: u64,
@@ -3390,15 +3504,15 @@ impl CrackView {
             self.focus_approval = true;
         }
         if !self.window_active {
-            // Best effort: a desktop notification when crack isn't in front.
+            // Best effort: a desktop notification when mage isn't in front.
             let summary = crate::tools::title(&request.tool, &request.input);
             let _ = std::process::Command::new("notify-send")
                 .args([
-                    "--app-name=crack",
+                    "--app-name=mage",
                     if request.tool == "question" {
-                        "crack has a question"
+                        "mage has a question"
                     } else {
-                        "crack needs your approval"
+                        "mage needs your approval"
                     },
                     &summary,
                 ])
@@ -3528,6 +3642,11 @@ impl CrackView {
     }
 
     pub(super) fn set_mode(&mut self, mode: crate::policy::Mode, cx: &mut Context<Self>) {
+        #[cfg(feature = "yolo")]
+        if mode == crate::policy::Mode::Yolo && crate::org::get().disables("yolo") {
+            self.show_toast(crate::org::get().refusal("YOLO mode"), true, cx);
+            return;
+        }
         self.selection.mode = mode;
         let note = if self.running.is_some() {
             " (from the next message)"
@@ -3623,7 +3742,7 @@ fn file_score(query: &str, path: &str) -> Option<i32> {
     Some(score)
 }
 
-impl CrackView {
+impl MageView {
     /// The project's files (respecting .gitignore), cached for a few seconds.
     fn project_files(&mut self) -> std::sync::Arc<Vec<String>> {
         if let Some((at, files)) = &self.file_cache
@@ -3650,7 +3769,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Ticks or unticks one hunk of the file change waiting on approval.
     /// Picks (or unpicks) option `option` of question `question`; a single-choice
     /// question keeps only the newest pick.
@@ -3686,7 +3805,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// `/export [html]`: saves the session to share. Markdown is also copied; HTML opens
     /// in the browser.
     /// `/import <file> | claude-code | codex`: brings a session in and opens it here.
@@ -3800,8 +3919,8 @@ pub(super) fn new_transcript() -> ListState {
     ListState::new(0, ListAlignment::Top, px(1200.))
 }
 
-impl CrackView {
-    /// With `update_check = true`: once a day, a notice when a newer crack is out.
+impl MageView {
+    /// With `update_check = true`: once a day, a notice when a newer mage is out.
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
         if !cfg!(feature = "cloud") || self.ws.config.update_check != Some(true) {
             return;
@@ -3820,7 +3939,7 @@ impl CrackView {
 /// A file change waiting on approval: each hunk with its file, and which are ticked.
 pub(super) type ReviewHunks = (Vec<(String, crate::review::Hunk)>, Vec<bool>);
 
-impl CrackView {
+impl MageView {
     /// Opens a saved session in this tab (or switches to the tab that has it open).
     pub(super) fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_with_session(id) {
@@ -3860,7 +3979,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// ctrl-d: the first press arms, a second within 2 seconds closes this tab.
     pub(super) fn close_tab_armed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -3879,7 +3998,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Pins a session, or unpins it if it's pinned.
     pub(super) fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         // Save first, so a session that hasn't been written yet has a row to pin.
@@ -3942,7 +4061,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// alt-1..5 on the start screen: open that recent session.
     pub(super) fn open_recent(
         &mut self,
@@ -4038,6 +4157,23 @@ mod history_tests {
         assert_eq!(step(1, "second").as_deref(), Some("my long unsent text"));
         // Down again does nothing.
         assert_eq!(step(1, "my long unsent text"), None);
+    }
+}
+
+/// A left-bar button's tooltip.
+pub(super) struct BarTip(pub gpui::SharedString);
+
+impl gpui::Render for BarTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        gpui::div()
+            .px(px(8.))
+            .py(px(4.))
+            .bg(theme::raised_high())
+            .border_1()
+            .border_color(theme::border())
+            .text_color(theme::text())
+            .child(self.0.clone())
     }
 }
 

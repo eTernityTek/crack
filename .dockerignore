@@ -1,0 +1,9 @@
+# The image builds from source: no build output, history, notes or editor state.
+target
+result
+.git
+.github
+.mage
+.claude
+PLAN.md
+**/node_modules

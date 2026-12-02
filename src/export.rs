@@ -96,7 +96,7 @@ fn markdown_into(session: &Session, w: &mut Writer, depth: usize, images: &mut V
                     match image_parts.next() {
                         Some(uri) => {
                             images.push(uri);
-                            w.raw(&format!("\n![{name}](crack-image:{})\n", images.len() - 1));
+                            w.raw(&format!("\n![{name}](mage-image:{})\n", images.len() - 1));
                         }
                         None => w.raw(&format!("\n_[image: {name}]_\n")),
                     }
@@ -189,7 +189,7 @@ fn html_escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Markdown and the images it refers to (`crack-image:N`), plus the redaction count.
+/// Markdown and the images it refers to (`mage-image:N`), plus the redaction count.
 fn render(session: &Session) -> (String, Vec<String>, usize) {
     let mut w = Writer {
         out: String::new(),
@@ -201,7 +201,7 @@ fn render(session: &Session) -> (String, Vec<String>, usize) {
         .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_default();
     w.raw(&format!(
-        "_A crack session \u{b7} {date} \u{b7} {}_\n",
+        "_A mage session \u{b7} {date} \u{b7} {}_\n",
         session
             .cwd
             .file_name()
@@ -215,7 +215,7 @@ fn render(session: &Session) -> (String, Vec<String>, usize) {
 /// The session as Markdown. Images are left as notes.
 pub fn markdown(session: &Session) -> (String, usize) {
     let (text, _, redacted) = render(session);
-    let image = regex::Regex::new(r"!\[([^\]]*)\]\(crack-image:\d+\)").expect("valid");
+    let image = regex::Regex::new(r"!\[([^\]]*)\]\(mage-image:\d+\)").expect("valid");
     (
         image.replace_all(&text, "_[image: $1]_").into_owned(),
         redacted,
@@ -256,7 +256,7 @@ pub fn html(session: &Session) -> (String, usize) {
                 }),
             ) => {
                 let dest = dest_url
-                    .strip_prefix("crack-image:")
+                    .strip_prefix("mage-image:")
                     .and_then(|n| n.parse::<usize>().ok())
                     .and_then(|n| images.get(n).cloned())
                     .map(Into::into)

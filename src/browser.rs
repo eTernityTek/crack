@@ -4,7 +4,7 @@
 //! the console and network log.
 //!
 //! One browser serves the whole run, started on first use with a profile of its own
-//! (in crack's data folder), or one the user already started with remote debugging
+//! (in mage's data folder), or one the user already started with remote debugging
 //! (`browser_attach = "http://127.0.0.1:9222"`). Opening a page goes through the same
 //! permission rules as `webfetch`.
 
@@ -32,7 +32,7 @@ struct Cdp {
     session: String,
     console: Arc<std::sync::Mutex<VecDeque<String>>>,
     network: Arc<std::sync::Mutex<VecDeque<String>>>,
-    /// The browser crack started (killed when it's closed or crack exits).
+    /// The browser mage started (killed when it's closed or mage exits).
     child: Option<tokio::process::Child>,
 }
 
@@ -145,7 +145,7 @@ fn find_browser(configured: Option<&str>) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-/// Where the browser lives: started headless by crack, or one to attach to.
+/// Where the browser lives: started headless by mage, or one to attach to.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub path: Option<String>,
@@ -361,7 +361,7 @@ async fn connect(settings: &Settings) -> anyhow::Result<Cdp> {
     Ok(cdp)
 }
 
-/// Labels the page's visible interactive elements (`data-crack-ref`) and returns the
+/// Labels the page's visible interactive elements (`data-mage-ref`) and returns the
 /// page as text: title, URL, an outline of its text, and the elements by label.
 const SNAPSHOT: &str = r##"(() => {
   const visible = (el) => {
@@ -369,14 +369,14 @@ const SNAPSHOT: &str = r##"(() => {
     return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
   };
   const text = (el) => (el.innerText || el.value || el.getAttribute("aria-label") || el.title || el.placeholder || el.alt || "").replace(/\s+/g, " ").trim().slice(0, 80);
-  document.querySelectorAll("[data-crack-ref]").forEach((el) => el.removeAttribute("data-crack-ref"));
+  document.querySelectorAll("[data-mage-ref]").forEach((el) => el.removeAttribute("data-mage-ref"));
   const interactive = "a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [contenteditable=true], [onclick]";
   const out = [];
   let n = 0;
   for (const el of document.querySelectorAll(interactive)) {
     if (!visible(el) || n >= 300) continue;
     const ref = "e" + (++n);
-    el.setAttribute("data-crack-ref", ref);
+    el.setAttribute("data-mage-ref", ref);
     const tag = el.tagName.toLowerCase();
     let desc = tag;
     if (tag === "input") desc += `[type=${el.type}]` + (el.name ? `[name=${el.name}]` : "");
@@ -404,7 +404,7 @@ fn by_ref(reference: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    format!("document.querySelector('[data-crack-ref=\"{clean}\"]')")
+    format!("document.querySelector('[data-mage-ref=\"{clean}\"]')")
 }
 
 pub fn spec() -> crate::providers::ToolSpec {
@@ -436,6 +436,42 @@ pub fn spec() -> crate::providers::ToolSpec {
 }
 
 /// Runs one browser action. `images` gets a screenshot.
+/// Whether `url` stays on this machine or a private network: localhost, private IP
+/// ranges, `.local` / `.internal` / `.lan` / `.home.arpa` names, plain host names, files.
+pub fn local_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if matches!(parsed.scheme(), "file" | "about" | "data") {
+        return true;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            // A single-label name (`http://devbox:8080`) is on the local network.
+            !name.contains('.')
+                || [
+                    ".localhost",
+                    ".local",
+                    ".internal",
+                    ".lan",
+                    ".home.arpa",
+                    ".test",
+                ]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        }
+    }
+}
+
 pub async fn run(
     input: &Value,
     settings: &Settings,
@@ -474,6 +510,14 @@ pub async fn run(
             let url = arg("url");
             if url.is_empty() {
                 anyhow::bail!("navigate needs a url");
+            }
+            // Without `cloud` a build never reaches the internet: local and private
+            // networks only (sites being built, intranet servers, files).
+            if !cfg!(feature = "cloud") && !local_url(url) {
+                anyhow::bail!(
+                    "this build has no internet access (built without `cloud`): the browser opens \
+                     localhost, private-network and file:// addresses only"
+                );
             }
             let result = cdp.call("Page.navigate", json!({"url": url})).await?;
             if let Some(error) = result["errorText"].as_str().filter(|e| !e.is_empty()) {
@@ -610,7 +654,7 @@ async fn snapshot(cdp: &Cdp) -> anyhow::Result<String> {
     Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
-/// Closes the browser crack started, if any (when crack exits).
+/// Closes the browser mage started, if any (when mage exits).
 pub fn shut_down() {
     if let Ok(mut guard) = browser().try_lock()
         && let Some(mut cdp) = guard.take()
@@ -622,6 +666,31 @@ pub fn shut_down() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_addresses_are_the_ones_on_this_machine_or_network() {
+        for url in [
+            "http://localhost:5173/",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000",
+            "http://192.168.1.20/",
+            "http://10.0.0.5:8000/app",
+            "http://devbox:8080",
+            "https://wiki.corp.internal/page",
+            "http://printer.local",
+            "file:///home/me/site/index.html",
+        ] {
+            assert!(super::local_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com",
+            "http://8.8.8.8",
+            "https://github.com/x",
+            "not a url",
+        ] {
+            assert!(!super::local_url(url), "{url}");
+        }
+    }
+
     use super::*;
 
     /// A page with a form, served on localhost.

@@ -3,8 +3,8 @@
 //! full text with the `skill` tool; the user can invoke one with `/<name>`.
 //!
 //! Searched, nearest first (a nearer skill shadows a farther one of the same name):
-//! `.crack/skills`, `.claude/skills` and `.agents/skills` in the working directory and
-//! each parent up to the project root, then the same folders under `~/.config/crack`,
+//! `.mage/skills`, `.claude/skills` and `.agents/skills` in the working directory and
+//! each parent up to the project root, then the same folders under `~/.config/mage`,
 //! `~/.claude` and `~/.agents`, then the config file's `skills` entries.
 
 use crate::config::{self, Config};
@@ -193,7 +193,7 @@ pub fn discover(cwd: &Path, config: &Config) -> Vec<Skill> {
     let mut skills = Vec::new();
     let root = project_root(cwd);
     for dir in cwd.ancestors() {
-        for sub in [".crack/skills", ".claude/skills", ".agents/skills"] {
+        for sub in [".mage/skills", ".claude/skills", ".agents/skills"] {
             scan(&dir.join(sub), &mut skills);
         }
         if dir == root {
@@ -227,13 +227,13 @@ pub fn discover(cwd: &Path, config: &Config) -> Vec<Skill> {
     skills
 }
 
-/// Where crack writes the skills it learns: `.crack/skills` in the project, or the
-/// global `~/.config/crack/skills`.
+/// Where mage writes the skills it learns: `.mage/skills` in the project, or the
+/// global `~/.config/mage/skills`.
 pub fn learned_dir(cwd: &Path, global: bool) -> Option<PathBuf> {
     if global {
         config::global_dir().map(|d| d.join("skills"))
     } else {
-        Some(project_root(cwd).join(".crack/skills"))
+        Some(project_root(cwd).join(".mage/skills"))
     }
 }
 
@@ -241,7 +241,7 @@ pub fn learned_dir(cwd: &Path, global: bool) -> Option<PathBuf> {
 /// the user's (not plugins' or extra configured ones, which belong to someone else).
 fn writable_dirs(cwd: &Path) -> Vec<PathBuf> {
     let root = project_root(cwd);
-    let mut dirs: Vec<PathBuf> = [".crack/skills", ".claude/skills", ".agents/skills"]
+    let mut dirs: Vec<PathBuf> = [".mage/skills", ".claude/skills", ".agents/skills"]
         .iter()
         .map(|sub| root.join(sub))
         .collect();
@@ -360,7 +360,7 @@ pub fn manage_spec() -> crate::providers::ToolSpec {
             (default) or `global` for skills useful in any project), `patch` (name, old_string, new_string: a \
             unique replacement in SKILL.md or in file_path; differences in indentation and spacing are \
             tolerated), `write_file` (name, file_path, content: a support file), `remove_file` (name, \
-            file_path), `delete` (name: archives a skill crack created). Pass `operations` (a list of these) to \
+            file_path), `delete` (name: archives a skill mage created). Pass `operations` (a list of these) to \
             make several changes that succeed or fail together. Never put secrets in a skill."
             .into(),
         schema,
@@ -547,7 +547,7 @@ fn operation(
     let skill = existing.ok_or_else(|| anyhow::anyhow!("no skill named '{name}'"))?;
     if !is_writable(&ctx.cwd, &skill.path) {
         anyhow::bail!(
-            "'{name}' comes from {}, which crack doesn't change; create a skill of your own instead",
+            "'{name}' comes from {}, which mage doesn't change; create a skill of your own instead",
             skill.dir().display()
         );
     }
@@ -636,9 +636,9 @@ fn operation(
             if ctx.review {
                 anyhow::bail!("the review doesn't delete skills; leave it for the user");
             }
-            if !crate::learn::created_by_crack(&skill.path) {
+            if !crate::learn::created_by_mage(&skill.path) {
                 anyhow::bail!(
-                    "'{name}' wasn't created by crack; ask the user to remove {} themselves",
+                    "'{name}' wasn't created by mage; ask the user to remove {} themselves",
                     skill.dir().display()
                 );
             }
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     #[allow(clippy::single_range_in_vec_init)] // One matched range, as a list.
     fn skill_manage_creates_patches_and_guards() {
-        let dir = std::env::temp_dir().join(format!("crack-skills-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-skills-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let mut ctx = crate::tools::tests::ctx(&dir);
@@ -733,9 +733,9 @@ mod tests {
         )
         .unwrap();
         assert!(!out.is_error);
-        let path = dir.join(".crack/skills").join(&name).join("SKILL.md");
+        let path = dir.join(".mage/skills").join(&name).join("SKILL.md");
         assert!(path.is_file());
-        assert!(crate::learn::created_by_crack(&path));
+        assert!(crate::learn::created_by_mage(&path));
         // Twice: patch it instead.
         assert!(
             run(
@@ -804,7 +804,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         assert!(path.parent().unwrap().join("references/notes.md").is_file());
-        assert!(!dir.join(".crack/skills").join(&other).exists());
+        assert!(!dir.join(".mage/skills").join(&other).exists());
         let done = run(
             json!({"operations": [
                 {"action": "remove_file", "name": name, "file_path": "references/notes.md"},
@@ -823,7 +823,7 @@ mod tests {
         run(json!({"action": "delete", "name": name}), &ctx).unwrap();
         assert!(!path.exists());
         assert!(
-            dir.join(".crack/skills/.archive")
+            dir.join(".mage/skills/.archive")
                 .join(&name)
                 .join("SKILL.md")
                 .is_file()

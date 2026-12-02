@@ -1,4 +1,4 @@
-//! The Windows sandbox, through the real helper (`crack __sandbox-exec`): commands
+//! The Windows sandbox, through the real helper (`mage __sandbox-exec`): commands
 //! write inside the shared folder and nowhere else, Git Bash runs in it (beside an
 //! open one too), and `--no-network` is refused because Windows can't honour it.
 #![cfg(windows)]
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("crack-sbx-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mage-sbx-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -30,7 +30,7 @@ fn shell(command: &str) -> Vec<String> {
 
 /// Runs `program` sandboxed with `writable` shared; its exit code and output.
 fn sandboxed(writable: &Path, network: bool, program: &[String]) -> (i32, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_crack"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mage"));
     command.arg("__sandbox-exec").arg("--write").arg(writable);
     if !network {
         command.arg("--no-network");
@@ -88,7 +88,7 @@ fn writes_stay_in_the_shared_folder() {
 
     // Not into the user's profile, nor another folder in temp.
     let home = std::env::var("USERPROFILE").unwrap();
-    let outside = PathBuf::from(home).join(format!(".crack-sbx-outside-{}", std::process::id()));
+    let outside = PathBuf::from(home).join(format!(".mage-sbx-outside-{}", std::process::id()));
     let (code, output) = sandboxed(
         &project,
         true,
@@ -171,7 +171,7 @@ fn git_bash_starts_beside_others() {
 }
 
 /// Windows has no admin-free way to cut a process off the network, so the helper
-/// refuses `--no-network` rather than run the command connected (crack asks before
+/// refuses `--no-network` rather than run the command connected (mage asks before
 /// commands instead when sandbox network is blocked). With the network allowed,
 /// commands connect.
 #[test]

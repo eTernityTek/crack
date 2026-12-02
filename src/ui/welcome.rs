@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 
 const SAMPLES: [&str; 3] = [
     "Explain how this project is structured",
@@ -18,14 +18,14 @@ const SAMPLES: [&str; 3] = [
 ];
 
 const KEYS: [(&str, &str); 5] = [
-    ("ctrl-p", "every command"),
+    ("ctrl-,", "settings: providers, models and more"),
     ("tab", "switch Build / Plan (read-only)"),
     ("esc esc", "stop a running turn"),
     ("ctrl-x l", "your sessions"),
     ("ctrl-x b", "the sidebar"),
 ];
 
-impl CrackView {
+impl MageView {
     /// Shows the welcome again (`/welcome`).
     pub(super) fn show_welcome(&mut self, cx: &mut Context<Self>) {
         self.welcome = true;
@@ -138,7 +138,7 @@ impl CrackView {
                         div()
                             .font_weight(FontWeight::BOLD)
                             .text_size(theme::TEXT_SIZE)
-                            .child("Welcome to crack"),
+                            .child("Welcome to mage"),
                     )
                     .child(
                         div()

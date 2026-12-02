@@ -1,4 +1,4 @@
-//! `execute`: a short JavaScript program that calls crack's tools, so the model can do
+//! `execute`: a short JavaScript program that calls mage's tools, so the model can do
 //! in one step what would take many (search, read each hit, filter, count).
 //!
 //! The script runs in an embedded engine (QuickJS) on a thread of its own, with a
@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 /// How long a script may run (time spent waiting on tools and approvals counts).
 const TIME_LIMIT: Duration = Duration::from_secs(300);
 const MEMORY_LIMIT: usize = 128 << 20;
+
+/// What a script that threw something other than an error or a string gets.
+const THREW: &str = "the script threw";
 /// What the script prints, kept up to this many characters.
 const MAX_OUTPUT: usize = 30_000;
 /// Tool calls one script may make.
@@ -66,7 +69,7 @@ fn start_with(
 ) {
     let (calls_tx, calls_rx) = tokio::sync::mpsc::unbounded_channel();
     let handle = std::thread::Builder::new()
-        .name("crack-execute".into())
+        .name("mage-execute".into())
         .spawn(move || run(&code, calls_tx, limit))
         .expect("can start a thread");
     (handle, calls_rx)
@@ -84,7 +87,7 @@ fn run(
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;
     let output = Arc::new(Mutex::new(String::new()));
     let printed = output.clone();
-    context.with(|ctx| {
+    let ran = context.with(|ctx| {
         let fail = |ctx: &rquickjs::Ctx, error: rquickjs::Error| -> String {
             if matches!(error, rquickjs::Error::Exception) {
                 let thrown = ctx.catch();
@@ -98,7 +101,17 @@ fn run(
                         }
                     })
                     .or_else(|| thrown.as_string().and_then(|s| s.to_string().ok()))
-                    .unwrap_or_else(|| "the script threw".into());
+                    .unwrap_or_else(|| {
+                        // Out of memory, QuickJS can't make an error and throws nothing.
+                        if thrown.is_null() || thrown.is_undefined() {
+                            format!(
+                                "the script ran out of memory, or threw nothing (its memory limit is {} MB)",
+                                MEMORY_LIMIT >> 20
+                            )
+                        } else {
+                            THREW.into()
+                        }
+                    });
                 if Instant::now() > deadline {
                     return format!("the script ran past its {}s limit", limit.as_secs().max(1));
                 }
@@ -156,7 +169,18 @@ fn run(
             out.push_str(&format!("=> {shown}\n"));
         }
         Ok::<(), String>(())
-    })?;
+    });
+    // Out of memory, QuickJS may not manage to make an error to throw.
+    if let Err(error) = &ran
+        && error == THREW
+        && runtime.memory_usage().malloc_size as usize > MEMORY_LIMIT / 10 * 8
+    {
+        return Err(format!(
+            "the script ran out of memory (its limit is {} MB)",
+            MEMORY_LIMIT >> 20
+        ));
+    }
+    ran?;
     let out = output.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(crate::tools::truncate_middle(&out, MAX_OUTPUT))
 }
@@ -209,6 +233,8 @@ mod tests {
         assert_eq!(out, "refused: Not allowed: denied by the rule\n");
         let error = run_with("throw new Error('boom');", |_, _| Ok(String::new())).unwrap_err();
         assert!(error.contains("boom"), "{error}");
+        let error = run_with("throw null;", |_, _| Ok(String::new())).unwrap_err();
+        assert!(error.contains("threw nothing"), "{error}");
         let error = run_with("this is not javascript", |_, _| Ok(String::new())).unwrap_err();
         assert!(
             error.to_lowercase().contains("syntax") || error.contains("expecting"),

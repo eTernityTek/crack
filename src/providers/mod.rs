@@ -691,12 +691,12 @@ where
     }
 }
 
-/// With `CRACK_DUMP_REQUESTS=<folder>`, saves every request body there as numbered
+/// With `MAGE_DUMP_REQUESTS=<folder>`, saves every request body there as numbered
 /// JSON files: the way to see why a provider's prompt cache misses (compare two
 /// consecutive requests; everything before the newest message should be identical).
 pub fn dump_request(body: &[u8]) {
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let Some(dir) = std::env::var_os("CRACK_DUMP_REQUESTS") else {
+    let Some(dir) = std::env::var_os("MAGE_DUMP_REQUESTS") else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);

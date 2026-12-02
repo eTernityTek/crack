@@ -1,11 +1,11 @@
 //! Claude Code plugins and marketplaces, so plugins written for Claude Code work in
-//! crack: their skills, slash commands, subagents, hooks and MCP servers.
+//! mage: their skills, slash commands, subagents, hooks and MCP servers.
 //!
 //! A marketplace is a repository with `.claude-plugin/marketplace.json` listing
 //! plugins. A plugin is a folder with an optional `.claude-plugin/plugin.json` and the
 //! usual `skills/`, `commands/`, `agents/`, `hooks/hooks.json` and `.mcp.json`.
 //!
-//! Everything lives under `~/.config/crack/plugins`: `marketplaces/<name>` (clones),
+//! Everything lives under `~/.config/mage/plugins`: `marketplaces/<name>` (clones),
 //! `cache/<marketplace>/<plugin>` (installed copies) and `state.json`. A plugin's own
 //! data folder (`CLAUDE_PLUGIN_DATA`) is `<data dir>/plugin-data/<plugin>-<marketplace>`.
 //!
@@ -172,6 +172,9 @@ fn clone(url: &str, reference: Option<&str>, into: &Path) -> anyhow::Result<Stri
 
 /// Adds (or refreshes) a marketplace. Returns its name.
 pub fn add_marketplace(source: &str) -> anyhow::Result<String> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing plugins"));
+    }
     let mut state = State::load();
     let (name, dir) = if let Some(url) = git_url(source) {
         let work = scratch("marketplace")?;
@@ -231,7 +234,7 @@ pub fn remove_marketplace(name: &str) -> anyhow::Result<()> {
         "remove its plugins first: {}",
         installed.join(", ")
     );
-    // Only delete clones crack made, never a local folder the user pointed at.
+    // Only delete clones mage made, never a local folder the user pointed at.
     if market.dir.starts_with(root()?.join("marketplaces")) {
         let _ = std::fs::remove_dir_all(&market.dir);
     }
@@ -283,7 +286,7 @@ pub fn resolve(state: &State, spec: &str) -> anyhow::Result<Listing> {
         .filter(|l| l.name == name && market.is_none_or(|m| l.marketplace == m))
         .collect();
     match found.len() {
-        0 => anyhow::bail!("no plugin '{spec}' in your marketplaces (crack plugin list)"),
+        0 => anyhow::bail!("no plugin '{spec}' in your marketplaces (mage plugin list)"),
         1 => Ok(found.into_iter().next().unwrap()),
         _ => anyhow::bail!(
             "'{name}' is in several marketplaces; say which: {}",
@@ -379,7 +382,7 @@ impl std::fmt::Display for NeedsCommandConsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "this plugin is installed by running `{}` on your machine; install it with `crack plugin install`, which shows the command and asks first",
+            "this plugin is installed by running `{}` on your machine; install it with `mage plugin install`, which shows the command and asks first",
             self.0
         )
     }
@@ -701,6 +704,9 @@ pub fn prepare(spec: &str) -> anyhow::Result<Pending> {
 /// `prepare`, with consent to run an install command (a `command` source) when the
 /// user has seen it. Without it, such a plugin fails with `NeedsCommandConsent`.
 pub fn prepare_with(spec: &str, allow_command: bool) -> anyhow::Result<Pending> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing plugins"));
+    }
     let state = State::load();
     let listing = resolve(&state, spec)?;
     let market = &state.marketplaces[&listing.marketplace];
@@ -742,7 +748,7 @@ pub fn commit_install(pending: Pending, approved: bool) -> anyhow::Result<String
     std::fs::create_dir_all(dest.parent().unwrap())?;
     // The entry (for inline manifests) travels with the copy.
     std::fs::write(
-        pending.work.0.join("plugin").join(".crack-entry.json"),
+        pending.work.0.join("plugin").join(".mage-entry.json"),
         serde_json::to_string_pretty(&pending.listing.entry)?,
     )?;
     let updating = dest.exists();
@@ -834,7 +840,7 @@ fn installed_key(state: &State, spec: &str) -> anyhow::Result<String> {
 // ------------------------------------------------------------------ components
 
 fn entry_of(dir: &Path) -> Value {
-    std::fs::read_to_string(dir.join(".crack-entry.json"))
+    std::fs::read_to_string(dir.join(".mage-entry.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null)
@@ -988,7 +994,7 @@ pub fn plugin_env(key: &str, dir: &Path) -> Vec<(String, String)> {
     vec![
         ("CLAUDE_PLUGIN_ROOT".into(), dir.display().to_string()),
         ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string()),
-        ("CRACK_PLUGIN_ROOT".into(), dir.display().to_string()),
+        ("MAGE_PLUGIN_ROOT".into(), dir.display().to_string()),
     ]
 }
 
@@ -1011,7 +1017,7 @@ pub struct Loaded {
     pub env: Vec<(String, String)>,
 }
 
-/// A project's `enabledPlugins` (`.claude/settings.json`, `.crack/settings.json`):
+/// A project's `enabledPlugins` (`.claude/settings.json`, `.mage/settings.json`):
 /// `{"name@marketplace": true|false}` turns installed plugins on or off there.
 pub fn project_overrides(cwd: &Path) -> BTreeMap<String, bool> {
     let root = crate::context::project_root(cwd);
@@ -1019,7 +1025,7 @@ pub fn project_overrides(cwd: &Path) -> BTreeMap<String, bool> {
     for file in [
         ".claude/settings.json",
         ".claude/settings.local.json",
-        ".crack/settings.json",
+        ".mage/settings.json",
     ] {
         if let Some(Value::Object(map)) =
             read_json(&root.join(file)).map(|v| v["enabledPlugins"].clone())
@@ -1092,7 +1098,7 @@ pub fn enabled(cwd: Option<&Path>) -> Vec<Loaded> {
         .collect()
 }
 
-/// `crack plugin config <name> [key=value ...]`: shows or sets a plugin's options.
+/// `mage plugin config <name> [key=value ...]`: shows or sets a plugin's options.
 pub fn configure(spec: &str, sets: &[&str]) -> anyhow::Result<String> {
     let mut state = State::load();
     let key = installed_key(&state, spec)?;
@@ -1183,13 +1189,13 @@ pub fn untrusted() -> Vec<(String, Review)> {
         .collect()
 }
 
-/// `crack plugin list`.
+/// `mage plugin list`.
 pub fn report() -> String {
     let state = State::load();
     let mut out = String::new();
     if state.marketplaces.is_empty() {
         out.push_str(
-            "No marketplaces yet. Add one: crack plugin marketplace add <owner/repo|url|folder>\n",
+            "No marketplaces yet. Add one: mage plugin marketplace add <owner/repo|url|folder>\n",
         );
         return out;
     }
@@ -1198,7 +1204,7 @@ pub fn report() -> String {
         out.push_str(&format!("  {name:<20} {}\n", m.source));
     }
     let waiting: Vec<String> = untrusted().into_iter().map(|(k, _)| k).collect();
-    out.push_str("\nPlugins (install with `crack plugin install <name>[@marketplace]`):\n");
+    out.push_str("\nPlugins (install with `mage plugin install <name>[@marketplace]`):\n");
     for l in listings(&state) {
         let key = format!("{}@{}", l.name, l.marketplace);
         let status = match state.plugins.get(&key) {
@@ -1206,7 +1212,7 @@ pub fn report() -> String {
             Some(p) if !p.enabled => format!("  [installed {}, disabled]", p.version),
             Some(p) if waiting.contains(&key) => {
                 format!(
-                    "  [installed {}, hooks need approval: crack plugin trust {key}]",
+                    "  [installed {}, hooks need approval: mage plugin trust {key}]",
                     p.version
                 )
             }
@@ -1255,7 +1261,7 @@ mod tests {
 
     #[test]
     fn reads_every_part_and_fingerprints_what_runs() {
-        let dir = std::env::temp_dir().join(format!("crack-plugin-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-plugin-{}", uuid::Uuid::new_v4()));
         sample(&dir);
         let parts = Components::read(&dir, &Value::Null);
         assert_eq!(parts.skill_dirs, vec![dir.join("skills")]);
@@ -1290,7 +1296,7 @@ mod tests {
 
     #[test]
     fn downloads_find_their_plugin_root() {
-        let dir = std::env::temp_dir().join(format!("crack-root-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-root-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("inner/skills")).unwrap();
         assert_eq!(plugin_root(&dir), dir.join("inner"));
         std::fs::create_dir_all(dir.join(".claude-plugin")).unwrap();

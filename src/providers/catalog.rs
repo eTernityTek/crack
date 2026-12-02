@@ -116,7 +116,7 @@ fn simple(blurb: &'static str, key_url: &'static str) -> Entry {
         blurb,
         links: vec![("Create an API key", key_url)],
         fields: vec![api_key(
-            "Saved to ~/.config/crack/credentials.toml (readable only by you).",
+            "Saved to ~/.config/mage/credentials.toml (readable only by you).",
         )],
         sign_in: None,
         regions: vec![],
@@ -150,7 +150,7 @@ fn cloud_entry(id: &str) -> Option<Entry> {
                 ("Billing", "https://platform.claude.com/settings/billing"),
             ],
             fields: vec![
-                api_key("Saved to ~/.config/crack/credentials.toml (readable only by you)."),
+                api_key("Saved to ~/.config/mage/credentials.toml (readable only by you)."),
                 base_url(
                     "https://api.anthropic.com",
                     "Only change this for a proxy or gateway.",
@@ -170,7 +170,7 @@ fn cloud_entry(id: &str) -> Option<Entry> {
                 ),
             ],
             fields: vec![
-                api_key("Saved to ~/.config/crack/credentials.toml (readable only by you)."),
+                api_key("Saved to ~/.config/mage/credentials.toml (readable only by you)."),
                 base_url(
                     "https://api.openai.com/v1",
                     "Only change this for a proxy or gateway.",
@@ -391,7 +391,7 @@ pub fn custom_fields() -> Vec<FieldSpec> {
             field: Field::ApiKey,
             label: "API key",
             placeholder: "Leave empty if the server needs none",
-            help: "Saved to ~/.config/crack/credentials.toml (readable only by you).",
+            help: "Saved to ~/.config/mage/credentials.toml (readable only by you).",
         },
         models("Only needed if the server can't list its models."),
     ]
@@ -525,7 +525,7 @@ fn china_entry(id: &str) -> Option<Entry> {
                 "https://platform.deepseek.com/api_keys",
             )],
             fields: vec![api_key(
-                "Saved to ~/.config/crack/credentials.toml (readable only by you).",
+                "Saved to ~/.config/mage/credentials.toml (readable only by you).",
             )],
             sign_in: None,
             regions: vec![],

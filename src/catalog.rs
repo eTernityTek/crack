@@ -1,9 +1,9 @@
 //! Extensions: a short, curated list of popular third-party skill packs and MCP servers
-//! that install with one click (`/extensions`) or `crack extensions install <id>`.
+//! that install with one click (`/extensions`) or `mage extensions install <id>`.
 //! Nothing is installed by default.
 //!
 //! Skills are fetched from their own repositories at install time and never bundled
-//! with crack. Each install keeps the project's license file next to the skills. Every
+//! with mage. Each install keeps the project's license file next to the skills. Every
 //! entry here is under a permissive license (MIT or Apache-2.0).
 
 use std::path::{Path, PathBuf};
@@ -158,10 +158,10 @@ pub fn find(id: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|e| e.id == id)
 }
 
-/// What crack writes next to an installed pack, so it can update and remove it.
-const MANIFEST: &str = ".crack-extension.json";
+/// What mage writes next to an installed pack, so it can update and remove it.
+const MANIFEST: &str = ".mage-extension.json";
 
-/// Where skill packs go: `~/.config/crack/skills/<id>`, which crack already searches.
+/// Where skill packs go: `~/.config/mage/skills/<id>`, which mage already searches.
 fn pack_dir(id: &str) -> anyhow::Result<PathBuf> {
     Ok(crate::config::global_dir()
         .ok_or_else(|| anyhow::anyhow!("no config folder"))?
@@ -228,6 +228,9 @@ pub fn status(entry: &Entry, config: &crate::config::Config) -> Status {
 
 /// Installs (or updates) an entry. Blocking: it runs git. Returns what was done.
 pub fn install(entry: &Entry) -> anyhow::Result<String> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing extensions"));
+    }
     match &entry.source {
         Source::Mcp { url, command } => {
             crate::config::set_user_mcp(entry.id, *url, command)?;
@@ -259,10 +262,10 @@ pub fn remove(entry: &Entry) -> anyhow::Result<String> {
         }
         Source::Skills { .. } => {
             let dir = pack_dir(entry.id)?;
-            // Only a folder crack installed: never one the user made with that name.
+            // Only a folder mage installed: never one the user made with that name.
             anyhow::ensure!(
                 dir.join(MANIFEST).is_file(),
-                "{} wasn't installed by crack; remove it yourself if you want it gone",
+                "{} wasn't installed by mage; remove it yourself if you want it gone",
                 dir.display()
             );
             std::fs::remove_dir_all(&dir)?;
@@ -295,7 +298,7 @@ pub fn plugin_spec(entry: &Entry) -> anyhow::Result<String> {
     Ok(format!("{}@{market}", entry.id))
 }
 
-/// After a plugin install: drop the skills-only copy an older crack put in
+/// After a plugin install: drop the skills-only copy an older mage put in
 /// `skills/<id>`, so its skills don't appear twice.
 pub fn retire_skill_pack(id: &str) {
     if let Ok(dir) = pack_dir(id)
@@ -342,7 +345,7 @@ fn install_skills(entry: &Entry, repo: &str, paths: &[&str]) -> anyhow::Result<S
     let dest = pack_dir(entry.id)?;
     if dest.exists() && !dest.join(MANIFEST).is_file() {
         anyhow::bail!(
-            "{} already exists and wasn't installed by crack; move it first",
+            "{} already exists and wasn't installed by mage; move it first",
             dest.display()
         );
     }
@@ -458,9 +461,9 @@ pub(crate) fn copy_tree(from: &Path, to: &Path, total: &mut u64, limit: u64) -> 
     Ok(())
 }
 
-/// `crack extensions`: the catalog with what's installed.
+/// `mage extensions`: the catalog with what's installed.
 pub fn report(config: &crate::config::Config) -> String {
-    let mut out = String::from("Extensions (install with `crack extensions install <id>`):\n\n");
+    let mut out = String::from("Extensions (install with `mage extensions install <id>`):\n\n");
     for entry in CATALOG {
         let state = match status(entry, config) {
             Status::NotInstalled => String::new(),
@@ -494,7 +497,7 @@ pub fn report(config: &crate::config::Config) -> String {
     }
     out.push_str(
         "Skills are instructions the model follows, from third parties: read them before you\n\
-         rely on them. They install to ~/.config/crack/skills/<id>.\n",
+         rely on them. They install to ~/.config/mage/skills/<id>.\n",
     );
     out
 }

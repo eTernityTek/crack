@@ -1,4 +1,4 @@
-//! The database: `~/.local/share/crack/crack.db` (SQLite, WAL mode).
+//! The database: `~/.local/share/mage/mage.db` (SQLite, WAL mode).
 //!
 //! Reads run on a shared connection. Writes go to a dedicated thread through a
 //! channel, so saving never blocks the interface; `flush` waits for them (before
@@ -206,7 +206,7 @@ static STORE: OnceLock<Store> = OnceLock::new();
 /// The database in `config::data_dir()`, opened on first use.
 pub fn get() -> &'static Store {
     STORE.get_or_init(|| {
-        let path = config::data_dir().join("crack.db");
+        let path = config::data_dir().join("mage.db");
         Store::open(&path).unwrap_or_else(|error| {
             eprintln!(
                 "warning: could not open {}: {error:#}; using an in-memory database",
@@ -258,13 +258,13 @@ impl Store {
         let memory = path == Path::new(":memory:");
         let mut writer_connection = if memory {
             // Shared cache so the reader sees the writer's in-memory database.
-            Connection::open("file:crack?mode=memory&cache=shared")?
+            Connection::open("file:mage?mode=memory&cache=shared")?
         } else {
             connect(path)?
         };
         migrate(&mut writer_connection)?;
         let reader = if memory {
-            Connection::open("file:crack?mode=memory&cache=shared")?
+            Connection::open("file:mage?mode=memory&cache=shared")?
         } else {
             connect(path)?
         };
@@ -273,7 +273,7 @@ impl Store {
         let errors = std::sync::Arc::new(Mutex::new(Vec::new()));
         let thread_errors = errors.clone();
         std::thread::Builder::new()
-            .name("crack-store".into())
+            .name("mage-store".into())
             .spawn(move || {
                 let mut connection = writer_connection;
                 for job in rx {
@@ -568,7 +568,7 @@ impl Store {
                 if imported > 0 {
                     eprintln!(
                         "Imported {imported} session(s) into {}",
-                        data_dir.join("crack.db").display()
+                        data_dir.join("mage.db").display()
                     );
                 }
             } else {
@@ -685,7 +685,7 @@ mod tests {
     use crate::tools::{Agent, ToolMeta};
 
     fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("crack-store-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-store-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn branches_keep_the_chosen_turns_and_leave_the_original() {
         let dir = temp_dir();
-        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
         let mut session = Session::new(&dir.join("project"));
         turn(&mut session, "first", "one");
         turn(&mut session, "second", "two");
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn pinned_sessions_list_first_and_survive_saves() {
         let dir = temp_dir();
-        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
         let project = dir.join("project");
         let mut old = Session::new(&project);
         old.updated = 100;
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn message_search_finds_parts_of_words_by_session() {
         let dir = temp_dir();
-        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
         let project = dir.join("project");
         let say = |texts: &[&str], updated: i64| {
             let mut session = Session::new(&project);
@@ -892,7 +892,7 @@ mod tests {
     #[test]
     fn upgrading_indexes_messages_saved_before() {
         let dir = temp_dir();
-        let path = dir.join("crack.db");
+        let path = dir.join("mage.db");
         {
             // A database from before the message index.
             let db = Connection::open(&path).unwrap();
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn incremental_saves_round_trip() {
         let dir = temp_dir();
-        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
         let project = dir.join("project");
         let mut session = Session::new(&project);
         session.push_user("fix the bug", "fix the bug".into(), Agent::Build, None);
@@ -1053,7 +1053,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("prompt-history.json"), "[\"one\",\"two\"]").unwrap();
 
-        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
         let listed = store.list_sessions(&project, None);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title, "old session");

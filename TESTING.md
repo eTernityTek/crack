@@ -35,8 +35,8 @@ and how it feels to use.
 - [ ] **Gemini** (OpenAI-compatible API): its schema subset including inlined `$ref`,
   `max_tokens` 65,535, temperature 1.0 / top_p 0.95. Check: an MCP server whose schema
   uses `$ref`, and high effort on a long answer. Also note whether Gemini 3 needs its
-  thought signatures sent back: crack doesn't send them yet.
-- [ ] **OpenRouter**: cache markers for Claude, Kimi and Qwen. Check that `crack
+  thought signatures sent back: MAGE doesn't send them yet.
+- [ ] **OpenRouter**: cache markers for Claude, Kimi and Qwen. Check that `mage
   usage` shows cache reads on the second request.
 - [ ] **Older Claude** (4.5 and earlier): the interleaved-thinking beta with budget
   thinking. Check: a tool-using turn at high effort.
@@ -44,7 +44,7 @@ and how it feels to use.
   sent to the other. Check: a few turns on Sonnet, switch to Opus, continue.
 - [ ] **Claude web search** (`web_search = "anthropic"`), including a long search that
   pauses (`pause_turn`).
-- [ ] **Learned refusals against real servers**: crack drops a field a server refuses
+- [ ] **Learned refusals against real servers**: MAGE drops a field a server refuses
   and retries. The error wording is matched loosely; check with a server that
   refuses `temperature` or `reasoning_content` (some vLLM and LiteLLM setups do).
 - [ ] **Quota and billing errors**: the message that retrying won't help. Check with
@@ -85,7 +85,7 @@ and how it feels to use.
   the model's `schedule` tool (the approval card). Checked: CLI add/list/run/remove,
   and a late one-off run when the window opened.
 
-- [ ] **ctrl-x o with real editors**: vim/nvim in each terminal crack knows (kitty,
+- [ ] **ctrl-x o with real editors**: vim/nvim in each terminal MAGE knows (kitty,
   alacritty, foot, konsole, gnome-terminal), and `code --wait`. Checked with a stand-in
   editor script.
 - [ ] **keybindings.toml on macOS** (cmd- keys). Checked on Linux: a rebind and an unbind.
@@ -124,12 +124,54 @@ and how it feels to use.
   the mock's Sora shape end to end; a clip playing in the window (frames advancing,
   pause label), its poster frame, and the frame sent to the model.
 
+- [ ] **Password managers for real**: 1Password (`op`, with its desktop-app unlock),
+  Bitwarden (`bw` with a session), `pass` with gpg-agent, `secret-tool`, the macOS
+  keychain. Checked with a stand-in `pass` end to end.
+
+- [ ] **The egress allow list with real traffic through a corporate proxy** (`proxy`
+  plus `allow`), and with providers' streaming responses. Checked: example.com allowed
+  and example.org refused for a sandboxed curl, with the mock provider on localhost.
+- [ ] **Organisation policy on macOS and Windows paths**, and `require_sandbox` with
+  someone toggling the sandbox off in the window. Checked on Linux via `MAGE_POLICY`
+  (deny rules, disabled tools refused even when the model asks for them by name).
+
+- [ ] **The SSH shell backend against a real host** (`remote_dir`, quoting, a
+  dropped connection), and Podman. Checked: Docker with `ubuntu:22.04` (same path, the
+  user's uid, the file made in the project), and a project's `[shell]` being ignored.
+- [ ] **Outside memory services, live**: mem0, Zep and Honcho with real keys: a
+  remembered fact reaches each, a later prompt gets it back in the reminder, and
+  `recall` shows it. mem0 and Honcho requests are checked against mock servers built
+  from their API references (Zep's only by reading its reference); none against the
+  real services. Also whether a `mage run` that ends right after `remember` still
+  sends it (it's sent in the background).
+- [ ] **Modal shell backend**: with the `modal` CLI signed in, run a command in a fresh
+  container (`image`, `gpu`, the project uploaded to /mnt) and in a running sandbox;
+  check output, a failing command's exit code, and how long uploading a big project
+  takes. The command lines are unit-tested; Modal itself isn't.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read
   from the prompt cache (checked on GLM only: about 95%).
 - [ ] **Session titles from a small model**: Claude should pick Haiku and OpenAI a
   mini model. Checked on GLM, which has no smaller model configured.
+
+## Notes (`[notes]` in the config; built for small local models)
+
+Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals/run.py
+--agent MAGE --mage-profile core`), against Granite 4.1 8B on llama-server.
+
+- [x] **`search_notes` with embeddings**: hybrid ranking against EmbeddingGemma on
+  llama-server `--embeddings`, with dated updates linked under older sections. 111 tasks
+  x 5 at T=0.3 (2026-11-30): 89.7 with MAGE's coding prompt and an AGENTS.md; **92.4 ±
+  1.2 with `[notes] assistant = true`** (`--mage-profile core-lean`), against 91.4 for
+  think's own Python harness, at 4.6 s a task.
+- [x] **Embeddings server down**: `search_notes` falls back to keywords and says so
+  (unit-tested against a closed port).
+- [ ] **`[notes] assistant = true` in the window**: the short prompt replaces the coding
+  prompt for every turn; AGENTS.md is still appended (unit-tested, not looked at in the UI).
+- [ ] **`run_python` approvals in the window**: it asks like `bash` in normal mode (the
+  policy check is unit-tested through `bash`, not clicked through).
 
 ## The window (needs a person clicking)
 
@@ -155,6 +197,61 @@ and how it feels to use.
   screenshot.
 - [ ] **Language-server errors after `apply_patch`** with a real language server
   installed.
+- [ ] **The kanban in the window**: turn it on in Settings, switch with the left bar,
+  drag cards between columns and columns to reorder, open a card and change its
+  labels, assignees, description and comments, add cards ("+ Add a card") and columns
+  ("+ Add a column") and delete them, the ⋯ column menu, and "✦ Send to agent" on a
+  column. The home, team, board and card pages, in the web pages' style, are checked
+  by screenshot (weston, with the debug hook); the clicking and dragging aren't.
+- [ ] **Kanban attachments**: "Attach files…" on a comment and on the description
+  (the file picker, several files at once), clicking an image and a document to open
+  them, and a large video. Previews are checked by screenshot and the upload and
+  download by a unit test; the picker and opening aren't.
+- [ ] **Kanban project, board settings and admin pages**: save each form (sign-in
+  methods, roles and mappings, agent services, Jira, board sync) and check the server
+  kept it. The JSON API behind them is tested (`crates/autokan/tests/api.rs`); the
+  forms aren't.
+- [ ] **An air-gapped kanban against real local services**: a build without `cloud`,
+  with a Keycloak, an LDAP server, a Jira and a GitLab on the local network, works with
+  each, and refuses a public address when saving it. The address rule is unit-tested
+  and the refusal is tested against the HTTP client; real services aren't.
+- [ ] **Signing in to a shared kanban server**: set `kanban_server`, sign in with a
+  password, LDAP, and single sign-on through the browser (the localhost callback).
+
+- [ ] **Voice with a real microphone and speakers**: `ctrl-x v` and the talk button
+  (including pressing again to stop), `/voice on` with a person saying the wake word
+  and a request, Speak replies, Esc stopping speech, and that the assistant doesn't
+  hear itself. OpenAI transcription and speech with a real key; Piper, espeak-ng and
+  `say` reading an answer; the default inputs on macOS (avfoundation) and Windows
+  (dshow). Checked: recording, silence detection, the wake word and whisper.cpp
+  transcription on a synthesized recording standing in for the microphone (the
+  ignored test `voice::tests::records_hears_the_wake_word_and_transcribes`), and the
+  talk control on the prompt line by screenshot.
+
+- [ ] **Desktop control on a real desktop**: Wayland with `grim` and with `spectacle`
+  (KDE) and `ydotool`, macOS with `cliclick` (a Retina screen: clicks land where the
+  screenshot shows), Windows with PowerShell (and display scaling), and the approval
+  card for each action. Checked: X11 on an Xvfb display of its own (screenshot scaled
+  from 2560×1600, a click, typing and keys reaching an xterm; the ignored test
+  `desktop_control::tests::screenshots_clicks_and_types_on_x11`).
+
+- [ ] **Idle CPU on a real desktop, with the prompt and with a kanban board open**.
+  In the test setup (weston nested in Xvfb, software rendering) the window redraws
+  about 60 times a second while idle, for two reasons found so far: the prompt's
+  blinking caret is an animation, and it redraws the whole window every frame; and on a
+  board, the buttons with a hover style (the "+" under each column) get mouse-move
+  events whose hover state keeps flipping, so they ask for a redraw each time. Without
+  that hover style the board goes quiet. Check `top` with the window idle on KDE and
+  on macOS; if it's busy there too, blink the caret on a timer and look into the hover
+  flipping.
+
+- [ ] **The Settings page by mouse**: click each section, every switch, choice and
+  list (and that the change shows at once and is kept after a restart), every button
+  (MCP servers, extensions, skills, AGENTS.md, reload, trust hooks, memory, export,
+  usage), connecting a provider in the Providers section (and esc there going back to
+  the list, then closing), type in the search, "Open config file", and close by esc,
+  the Close link and a click outside. Each section, an open list and a search are
+  checked by screenshot; the clicking isn't.
 
 ## Platforms (needs the hardware)
 
@@ -177,7 +274,7 @@ and how it feels to use.
 - 2026-11-28: **Prompt box grows with wrapped text** in an open session, capped at
   three rows with the scroll bar (screenshots in the isolated display).
 - 2026-11-28: **Session title from the model** (GLM): "Rename most_common to mode".
-- 2026-11-28: **`crack run --goal`** (GLM as worker and judge): one turn, judged met
+- 2026-11-28: **`mage run --goal`** (GLM as worker and judge): one turn, judged met
   with the test run as evidence.
 - 2026-11-28: **`/review`** of uncommitted changes (GLM): read-only tools only, findings
   with `path:line`, most serious first.

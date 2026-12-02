@@ -1,5 +1,5 @@
 //! A built-in `rg`, made from ripgrep's own crates (`grep`, `ignore`), for machines
-//! without ripgrep installed. Shell commands crack runs find it on their PATH.
+//! without ripgrep installed. Shell commands mage runs find it on their PATH.
 //!
 //! It covers the flags agents and people use day to day, with ripgrep's output
 //! format and exit codes (0 matched, 1 no match, 2 error). Anything else is
@@ -73,7 +73,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 const USAGE: &str = "\
-rg (built into crack; ripgrep-compatible)
+rg (built into mage; ripgrep-compatible)
 
 usage: rg [OPTIONS] PATTERN [PATH ...]
        rg [OPTIONS] -e PATTERN ... [PATH ...]
@@ -160,7 +160,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                 }
                 "-V" | "--version" => {
                     println!(
-                        "ripgrep 15.1.0 (compatible subset; built into crack {})",
+                        "ripgrep 15.1.0 (compatible subset; built into mage {})",
                         env!("CARGO_PKG_VERSION")
                     );
                     return Ok(None);
@@ -263,7 +263,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                 }
                 other => {
                     return Err(format!(
-                        "{other} isn't supported by crack's built-in rg; install ripgrep for the full set (rg --help lists what works)"
+                        "{other} isn't supported by mage's built-in rg; install ripgrep for the full set (rg --help lists what works)"
                     ));
                 }
             }
@@ -546,7 +546,7 @@ fn search(
     }
 }
 
-/// A folder holding an `rg` link to crack, for PATH, when ripgrep isn't installed.
+/// A folder holding an `rg` link to mage, for PATH, when ripgrep isn't installed.
 pub fn shim_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {

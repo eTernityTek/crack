@@ -36,11 +36,14 @@ impl Settings {
         #[cfg(feature = "china")]
         let zai_key = {
             let zai = crate::providers::registry::provider_config(config, "zai");
-            zai.api_key.filter(|k| !k.is_empty()).or_else(|| {
-                zai.api_key_env
-                    .iter()
-                    .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
-            })
+            zai.api_key
+                .map(|k| crate::secrets::resolve(&k))
+                .filter(|k| !k.is_empty())
+                .or_else(|| {
+                    zai.api_key_env
+                        .iter()
+                        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+                })
         };
         #[cfg(not(feature = "china"))]
         let zai_key = None;
@@ -238,7 +241,7 @@ async fn searxng(base: &str, query: &str, http: &reqwest::Client) -> anyhow::Res
 async fn duckduckgo(query: &str, http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
     let response = http
         .post("https://lite.duckduckgo.com/lite/")
-        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) crack")
+        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) mage")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_body(query))
         .timeout(std::time::Duration::from_secs(20))

@@ -1,4 +1,4 @@
-//! Everything a session needs from the place crack was launched: the working
+//! Everything a session needs from the place mage was launched: the working
 //! directory, configuration, providers, skills and instruction files.
 
 use crate::agent::TurnConfig;
@@ -62,7 +62,7 @@ impl Workspace {
         })
     }
 
-    /// Finds skills again when crack created, changed or archived one since.
+    /// Finds skills again when mage created, changed or archived one since.
     pub fn refresh_skills(&mut self) {
         let now = crate::learn::skills_generation();
         if now != self.skills_seen {
@@ -86,8 +86,14 @@ impl Workspace {
     /// Defaults from the environment and config, overridden by explicit choices.
     pub fn default_selection(&self) -> Selection {
         Selection {
-            model: std::env::var("CRACK_MODEL")
+            model: std::env::var("MAGE_MODEL")
                 .ok()
+                // The last model picked, while its provider is still configured.
+                .or_else(|| {
+                    crate::state::State::load()
+                        .model
+                        .filter(|m| self.registry.resolve(m).is_ok())
+                })
                 .or_else(|| self.config.model.clone())
                 .or_else(|| self.registry.default_model()),
             effort: self
@@ -110,7 +116,7 @@ impl Workspace {
         let model_ref = selection.model.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "no model available: set a provider API key (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY) \
-                 or configure one in ~/.config/crack/config.toml"
+                 or configure one in ~/.config/mage/config.toml"
             )
         })?;
         let (provider, model) = self.registry.resolve(model_ref)?;
@@ -123,7 +129,17 @@ impl Workspace {
             memory: self.config.memory.unwrap_or(true),
         }
         .render();
+        let system = if self.config.notes.assistant {
+            crate::notes::assistant_prompt(&self.instructions)
+        } else {
+            system
+        };
+        let system = match self.config.shell.describe() {
+            Some(note) => system + &note,
+            None => system,
+        };
         let model_ref = model_ref.to_owned();
+        let mixture = self.mixture(&model_ref, provider, &model);
         Ok(TurnConfig {
             caps: self.registry.caps(&model_ref),
             model_ref: model_ref.clone(),
@@ -193,7 +209,50 @@ impl Workspace {
                     })
                 })
                 .collect(),
+            mixture,
         })
+    }
+
+    /// The `[mixture]` models resolved (two or more that resolve), with the aggregator:
+    /// the configured one, or the session's own model.
+    fn mixture(
+        &self,
+        model_ref: &str,
+        provider: &crate::providers::registry::ProviderInfo,
+        model: &str,
+    ) -> Option<crate::mixture::Mixture> {
+        let resolve = |r: &str| {
+            let (provider, model) = self.registry.resolve(r).ok()?;
+            Some(crate::agent::Fallback {
+                model_ref: r.to_owned(),
+                endpoint: provider.endpoint.clone(),
+                model,
+                caps: self.registry.caps(r),
+            })
+        };
+        let models: Vec<_> = self
+            .config
+            .mixture
+            .models
+            .iter()
+            .filter_map(|r| resolve(r))
+            .collect();
+        if models.len() < 2 {
+            return None;
+        }
+        let aggregator = self
+            .config
+            .mixture
+            .aggregator
+            .as_deref()
+            .and_then(resolve)
+            .unwrap_or_else(|| crate::agent::Fallback {
+                model_ref: model_ref.to_owned(),
+                endpoint: provider.endpoint.clone(),
+                model: model.to_owned(),
+                caps: self.registry.caps(model_ref),
+            });
+        Some(crate::mixture::Mixture { models, aggregator })
     }
 
     pub fn tool_context(
@@ -226,13 +285,10 @@ impl Workspace {
             format: Arc::new(crate::format::Settings::from_config(
                 self.config.formatter.as_ref(),
             )),
-            #[cfg(feature = "cloud")]
             browser: Arc::new(crate::browser::Settings {
                 path: self.config.browser_path.clone(),
                 attach: self.config.browser_attach.clone(),
             }),
-            #[cfg(not(feature = "cloud"))]
-            browser: Default::default(),
             lsp_wait: std::time::Duration::from_millis(self.config.lsp_wait_ms.unwrap_or(3000)),
             web: Arc::new(crate::websearch::Settings::from_config(&self.config)),
             config: Arc::new(self.config.clone()),
@@ -448,7 +504,7 @@ Don't change any files. The user approves the commit before it happens; if they 
 /// The HTTP client every request goes through. Building it fails when the system has
 /// no CA certificates (a bare container, say); say so instead of a bare "builder error".
 pub fn http_client() -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    crate::network::configure(reqwest::Client::builder())
         .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|error| {

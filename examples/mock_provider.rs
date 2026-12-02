@@ -1,8 +1,8 @@
-//! A scripted model server for testing crack without an API key.
+//! A scripted model server for testing mage without an API key.
 //!
 //!   cargo run --example mock_provider            # listens on 127.0.0.1:8765
-//!   CRACK_BASE_URL=http://127.0.0.1:8765/v1 crack run -m custom/mock "hi"
-//!   ANTHROPIC_BASE_URL=http://127.0.0.1:8765 ANTHROPIC_API_KEY=x crack run -m anthropic/mock "hi"
+//!   MAGE_BASE_URL=http://127.0.0.1:8765/v1 mage run -m custom/mock "hi"
+//!   ANTHROPIC_BASE_URL=http://127.0.0.1:8765 ANTHROPIC_API_KEY=x mage run -m anthropic/mock "hi"
 //!
 //! It speaks OpenAI chat completions (`/v1/chat/completions`, `/v1/models`) and the
 //! Anthropic Messages API (`/v1/messages`). The first reply in a turn thinks, then
@@ -80,6 +80,15 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
             body.len()
         )
     };
+    if head
+        .to_ascii_lowercase()
+        .contains("authorization: bearer key-wrong")
+    {
+        socket
+            .write_all(refuse("401 Unauthorized", "invalid api key: key-wrong").as_bytes())
+            .await?;
+        return Ok(());
+    }
     if head
         .to_ascii_lowercase()
         .contains("authorization: bearer key-a")
@@ -223,19 +232,19 @@ enum Plan {
 fn plan(last_user_text: Option<&str>, tool_result: Option<&str>) -> Plan {
     if last_user_text.is_some_and(|t| t.contains("Summarize this conversation so that")) {
         return Plan::Answer(
-            "## Goal\nThe user is testing crack.\n\n## Next\nAnswer the latest request.".into(),
+            "## Goal\nThe user is testing mage.\n\n## Next\nAnswer the latest request.".into(),
         );
     }
     if let Some(result) = tool_result {
         let first: String = result.lines().take(3).collect::<Vec<_>>().join(" / ");
         return Plan::Answer(format!(
-            "## Done\n\nThe tool returned:\n\n```\n{first}\n```\n\nEverything **worked**. Use `crack` again any time."
+            "## Done\n\nThe tool returned:\n\n```\n{first}\n```\n\nEverything **worked**. Use `mage` again any time."
         ));
     }
     let text = last_user_text.unwrap_or_default();
     if text.contains("Summarize this conversation so that") {
         return Plan::Answer(
-            "## Goal\nThe user is testing crack.\n\n## Next\nAnswer the latest request.".into(),
+            "## Goal\nThe user is testing mage.\n\n## Next\nAnswer the latest request.".into(),
         );
     }
     if text.starts_with("This conversation was compacted") {
@@ -263,7 +272,7 @@ fn plan(last_user_text: Option<&str>, tool_result: Option<&str>) -> Plan {
     }
     // "call: <tool> <json args>" calls any tool, e.g. an MCP one.
     if let Some(i) = text.find("call:") {
-        // Only the first line: crack may append context (memories) after it.
+        // Only the first line: mage may append context (memories) after it.
         let rest = text[i + 5..].lines().next().unwrap_or("").trim();
         let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
         return Plan::Call {
@@ -336,7 +345,7 @@ fn words(text: &str) -> Vec<String> {
     text.split_inclusive(' ').map(str::to_owned).collect()
 }
 
-/// crack's goal judge: "continue" with "finish now" until the turn it's shown was that
+/// mage's goal judge: "continue" with "finish now" until the turn it's shown was that
 /// one, then "done"; a goal that mentions "endless" is never done.
 fn judge_reply(request: &Value) -> Option<String> {
     let messages = request["messages"].as_array()?;
@@ -382,7 +391,7 @@ fn openai(request: &Value) -> Vec<String> {
             .find(|m| m["role"] == "user")
             .and_then(|m| m["content"].as_str()),
     };
-    // crack's learning review comes after the turn: it follows the script's `review:`
+    // mage's learning review comes after the turn: it follows the script's `review:`
     // line (steps like `steps:`), counting the tool results since the review began.
     let review = messages.iter().rposition(|m| {
         m["role"] == "user"

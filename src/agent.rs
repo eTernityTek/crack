@@ -74,6 +74,9 @@ pub enum AgentEvent {
         text: String,
         aside: Option<String>,
     },
+    /// The model has been asked for a summary to make room (Compacted, or a notice
+    /// that it failed, follows).
+    Compacting,
     /// The history was replaced by a summary to make room.
     Compacted {
         messages: Vec<Message>,
@@ -147,6 +150,8 @@ pub struct TurnConfig {
     pub titles: bool,
     /// Models to go on with, in order, when a request to this one fails.
     pub fallbacks: Vec<Fallback>,
+    /// The models the `mixture` tool asks, when two or more are configured.
+    pub mixture: Option<crate::mixture::Mixture>,
 }
 
 /// A model to fall back to.
@@ -279,9 +284,14 @@ pub(crate) fn turn_specs(
     } else {
         specs.retain(|s| s.name != "apply_patch");
     }
-    // Claude searches with Anthropic's own tool instead of crack's.
+    // Claude searches with Anthropic's own tool instead of mage's.
     if config.server_web_search && config.endpoint.is_first_party_claude() {
         specs.retain(|s| s.name != "websearch");
+    }
+    if let Some(mixture) = &config.mixture
+        && !crate::org::get().disables_tool("mixture")
+    {
+        specs.push(crate::mixture::spec(mixture));
     }
     // A subagent can talk back to the agent that started it.
     if config.team_link.is_some() {
@@ -325,8 +335,19 @@ pub(crate) async fn turn_loop(
     // was sent back to finish.
     let mut length_continuations = 0;
     let mut stall_nudges = 0;
+    // Replies with only thinking (no answer, no call) sent back to act.
+    let mut silent_nudges = 0;
+    // The sandbox stopped a command: one more reply, without tools, telling the user
+    // what to run themselves; then the turn ends.
+    let mut final_reply = false;
+    // Answers sent back once to fix numbers copied wrong from the notes or Python.
+    let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
     let mut last_call: Option<(String, usize)> = None;
+    // With notes on, lookups (notes searches, recall) made this turn: the same one gives
+    // the same answer, so a model alternating between two of them is looping too.
+    let notes_on = ctx.config.notes.enabled();
+    let mut lookups: std::collections::HashMap<String, usize> = Default::default();
 
     // Hooks for the start of a session and for the prompt.
     let prompt = history.last().map(|m| m.text()).unwrap_or_default();
@@ -379,15 +400,26 @@ pub(crate) async fn turn_loop(
     // What earlier sessions saved that bears on this request.
     if ctx.memory {
         let project = crate::memory::project_key(&ctx.cwd);
-        let prompt = prompt.clone();
+        let asked = prompt.clone();
         let found = tokio::task::spawn_blocking(move || {
-            crate::memory::get().relevant(&project, &prompt, 2_000)
+            crate::memory::get().relevant(&project, &asked, 2_000)
         })
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
         added.extend(crate::memory::reminder(&found));
+        // And what the outside memory service has (it gives up after a few seconds).
+        if let Some(service) = ctx.config.memory_service.name() {
+            match crate::memory_service::search(&ctx.config.memory_service, &prompt, 6).await {
+                Ok(found) if !found.is_empty() => added.push(format!(
+                    "<memory source=\"{service}\">\nWhat {service} remembers that may bear on this (verify before relying on it):\n{}\n</memory>",
+                    found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")
+                )),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(error = %format!("{error:#}"), "couldn't search the memory service"),
+            }
+        }
     }
     // Background shells: what's running and what finished since the last turn.
     added.extend(crate::background::reminder(&ctx.session_id));
@@ -482,7 +514,7 @@ pub(crate) async fn turn_loop(
         }
         // Make room before the conversation outgrows the context window.
         if let Some(window) = config.context_window
-            && context as f64 > window as f64 * config.compact_at
+            && needs_compaction(window, context, config.compact_at, config.max_tokens)
             && history.len() > 1
             && !compact_failed
         {
@@ -491,6 +523,7 @@ pub(crate) async fn turn_loop(
                 .run("PreCompact", Some("auto"), json!({"trigger": "auto"}))
                 .await;
             notify(events, &outcome.notices);
+            let _ = events.send(AgentEvent::Compacting);
             match compact(config, history, &specs, &client).await {
                 Ok((summary, usage)) => {
                     record_usage(config, ctx, &usage, events);
@@ -544,33 +577,45 @@ pub(crate) async fn turn_loop(
                 &config.caps,
             ),
         };
-        let completion = endpoint
-            .complete(
-                &client,
-                ChatRequest {
-                    model,
-                    system: &config.system,
-                    messages: history,
-                    tools: &specs,
-                    effort: config.effort,
-                    max_tokens: fit_output(
-                        config.max_tokens,
-                        config.context_window,
-                        context.max(estimate_tokens(history)),
-                    ),
-                    compaction: false,
-                    // Clear old tool results at half the window, well before compacting.
-                    clear_tool_results_at: config.clear_tool_results.then(|| {
-                        config
-                            .context_window
-                            .map_or(100_000, |w| (w / 2).max(50_000))
-                    }),
-                    web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
-                    sampling: config.caps.sampling(),
-                },
-                &mut sink,
-            )
-            .await;
+        let request = endpoint.complete(
+            &client,
+            ChatRequest {
+                model,
+                system: &config.system,
+                messages: history,
+                tools: if final_reply { &[] } else { &specs },
+                effort: config.effort,
+                max_tokens: fit_output(
+                    config.max_tokens,
+                    config.context_window,
+                    context.max(estimate_tokens(history)),
+                ),
+                compaction: false,
+                // Clear old tool results at half the window, well before compacting.
+                clear_tool_results_at: config.clear_tool_results.then(|| {
+                    config
+                        .context_window
+                        .map_or(100_000, |w| (w / 2).max(50_000))
+                }),
+                web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
+                sampling: config.caps.sampling(),
+            },
+            &mut sink,
+        );
+        // A note sent with ctrl-enter (or /btw) while the model writes stops this reply:
+        // the loop goes round, passes the note on, and asks again. Otherwise the note would
+        // wait for the reply and its tools, minutes on a slow model.
+        let completion = tokio::select! {
+            completion = request => completion,
+            () = aside_waiting(&config.asides) => {
+                let _ = events.send(AgentEvent::Notice(
+                    "Stopped the reply to pass on your note; the model starts again with it."
+                        .into(),
+                ));
+                steps -= 1;
+                continue;
+            }
+        };
         let mut completion = match completion {
             Ok(completion) => completion,
             // The prompt no longer fits: compact and try again (once per turn).
@@ -584,6 +629,7 @@ pub(crate) async fn turn_loop(
                     "The conversation outgrew the model's context; compacting and trying again."
                         .into(),
                 ));
+                let _ = events.send(AgentEvent::Compacting);
                 let (summary, usage) = compact(config, history, &specs, &client).await?;
                 record_usage(config, ctx, &usage, events);
                 let _ = events.send(AgentEvent::Compacted {
@@ -657,7 +703,7 @@ pub(crate) async fn turn_loop(
         if just_compacted {
             just_compacted = false;
             if let Some(window) = config.context_window
-                && context as f64 > window as f64 * config.compact_at
+                && needs_compaction(window, context, config.compact_at, config.max_tokens)
             {
                 // The summary alone is too big; compacting again won't help.
                 compact_failed = true;
@@ -669,6 +715,9 @@ pub(crate) async fn turn_loop(
         }
         history.push(completion.message.clone());
         let _ = events.send(AgentEvent::Message(completion.message.clone()));
+        if final_reply {
+            return Ok(());
+        }
         if config.team_link.is_none() {
             crate::learn::note_step(&ctx.session_id);
         }
@@ -745,6 +794,31 @@ pub(crate) async fn turn_loop(
                 let _ = events.send(AgentEvent::Message(message));
                 continue;
             }
+            if misquote_nudges < 1
+                && let Some(note) = misquoted(history, &completion.message.text())
+            {
+                misquote_nudges += 1;
+                let message = Message::user_text(note);
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
+            // Only thinking: "Let me add some debug prints." and then nothing. The turn
+            // would end with no answer; ask once for the call or the answer.
+            if silent_nudges < 1
+                && completion.message.text().trim().is_empty()
+                && let Some(thought) = last_thought(&completion.message)
+            {
+                silent_nudges += 1;
+                let message = Message::user_text(format!(
+                    "Your reply was only thinking, ending \"{thought}\", with no answer and no tool \
+                     call. If you meant to do something, make that tool call now; otherwise give \
+                     your answer."
+                ));
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
             // A Stop hook can send the model back to work (a few times at most).
             let outcome = config
                 .hooks
@@ -802,8 +876,11 @@ pub(crate) async fn turn_loop(
             stop: Option<String>,
             outcome: Option<tools::ToolOutput>,
             hook_permission: Option<crate::hooks::Permission>,
-            /// How many times in a row this exact call has now been made.
+            /// How many times in a row this exact call has now been made (with notes on,
+            /// for a lookup, how many times this turn, when that's more).
             repeats: usize,
+            /// `repeats` counts calls in a row (not calls this turn).
+            in_a_row: bool,
         }
         let mut prepared = Vec::new();
         for (id, name, input) in calls {
@@ -824,7 +901,7 @@ pub(crate) async fn turn_loop(
                 .await;
             notify(events, &pre.notices);
             if let Some(updated) = &pre.updated_input {
-                input = crate::hooks::crack_input(updated);
+                input = crate::hooks::mage_input(updated);
             }
             let (blocked, outcome) = match pre.block {
                 Some(reason) => {
@@ -837,6 +914,31 @@ pub(crate) async fn turn_loop(
                 None => (false, None),
             };
             let signature = format!("{name}\u{0}{input}");
+            let this_turn = if notes_on && crate::notes::is_lookup(&name) {
+                let n = lookups.entry(signature.clone()).or_default();
+                *n += 1;
+                *n
+            } else {
+                0
+            };
+            // A model can also fan out (searching every colour name it knows) until the
+            // context overflows: past a budget, lookups aren't run.
+            let outcome = match outcome {
+                None if notes_on
+                    && crate::notes::is_lookup(&name)
+                    && lookups.values().sum::<usize>() > crate::notes::LOOKUP_BUDGET =>
+                {
+                    Some(tools::ToolOutput::error(
+                        format!(
+                            "Not run: that's more than {} lookups this turn. Answer now from what \
+                             you found; if the notes and memory don't have it, say it isn't recorded.",
+                            crate::notes::LOOKUP_BUDGET
+                        ),
+                        tools::title(&name, &input),
+                    ))
+                }
+                outcome => outcome,
+            };
             let repeats = match &mut last_call {
                 Some((last, n)) if *last == signature => {
                     *n += 1;
@@ -847,6 +949,8 @@ pub(crate) async fn turn_loop(
                     1
                 }
             };
+            let in_a_row = repeats >= this_turn;
+            let repeats = repeats.max(this_turn);
             prepared.push(Prepared {
                 id,
                 name,
@@ -856,6 +960,7 @@ pub(crate) async fn turn_loop(
                 outcome,
                 hook_permission: pre.permission,
                 repeats,
+                in_a_row,
             });
         }
         // Then permission. In review mode, file changes to different files are asked about
@@ -963,14 +1068,23 @@ pub(crate) async fn turn_loop(
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
+                    // What the organisation turned off is refused, whoever would run it.
+                    (_, name) if crate::org::get().disables_tool(name) => tools::ToolOutput::error(
+                        crate::org::get().refusal(&format!("The {name} tool")),
+                        tools::title(name, &p.input),
+                    ),
                     (_, "question") => ask_user(config, &p.id, &p.input, events).await,
+                    (_, "mixture") if config.mixture.is_some() => {
+                        run_mixture(config, ctx, &p.input, events).await
+                    }
                     (_, "execute") => run_script(config, ctx, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
                         format!(
-                            "Not run: this is call {} in a row with exactly the same input, and it \
+                            "Not run: this is call {} {} with exactly the same input, and it \
                              won't turn out differently. Step back: read the error, check your \
                              assumptions, and try another approach.",
-                            p.repeats
+                            p.repeats,
+                            if p.in_a_row { "in a row" } else { "this turn" }
                         ),
                         tools::title(&p.name, &p.input),
                     ),
@@ -998,6 +1112,7 @@ pub(crate) async fn turn_loop(
                 blocked,
                 stop,
                 repeats,
+                in_a_row,
                 ..
             } = p;
             let Some(mut output) = output else { continue };
@@ -1024,7 +1139,7 @@ pub(crate) async fn turn_loop(
                     .await
             };
             notify(events, &post.notices);
-            // A hook may rewrite an MCP tool's output (third-party data); crack's own tools'
+            // A hook may rewrite an MCP tool's output (third-party data); mage's own tools'
             // output stays as it is.
             if let Some(replacement) = post.updated_output.clone()
                 && name.starts_with("mcp__")
@@ -1035,14 +1150,15 @@ pub(crate) async fn turn_loop(
             for note in post.block.iter().chain(&post.context) {
                 output.content.push_str(&format!("\n\n[hook] {note}"));
             }
-            // A call crack had to fix, and a call going round in circles.
+            // A call mage had to fix, and a call going round in circles.
             if let Some(note) = repair_notes.get(&id) {
-                output.content.push_str(&format!("\n\n[crack] {note}"));
+                output.content.push_str(&format!("\n\n[mage] {note}"));
             }
             if (LOOP_WARN..LOOP_REFUSE).contains(&repeats) {
                 output.content.push_str(&format!(
-                    "\n\n[crack] You've now made this exact call {repeats} times in a row. If it \
-                     isn't getting you anywhere, change approach instead of repeating it."
+                    "\n\n[mage] You've now made this exact call {repeats} times {}. If it \
+                     isn't getting you anywhere, change approach instead of repeating it.",
+                    if in_a_row { "in a row" } else { "this turn" }
                 ));
             }
             if let Some(reason) = stop.or(post.stop) {
@@ -1050,6 +1166,16 @@ pub(crate) async fn turn_loop(
                     "A hook ended the turn: {reason}"
                 )));
                 stop_after_tools = true;
+            }
+            // The sandbox refused a write outside the project: only the user can do it.
+            // The model gets one reply, without tools, to tell them what to run.
+            if name == "bash" && output.content.contains(tools::SANDBOX_BLOCKED) {
+                let _ = events.send(AgentEvent::Notice(
+                    "The sandbox stopped a command that changes files outside the project; \
+                     the model will say what you need to run."
+                        .into(),
+                ));
+                final_reply = true;
             }
             let _ = events.send(AgentEvent::ToolResult {
                 id: id.clone(),
@@ -1133,7 +1259,7 @@ async fn permit(
                 Some(crate::hooks::Permission::Allow) => {
                     return Ok(request
                         .updated_input
-                        .map(|changed| (name.to_owned(), crate::hooks::crack_input(&changed))));
+                        .map(|changed| (name.to_owned(), crate::hooks::mage_input(&changed))));
                 }
                 Some(crate::hooks::Permission::Deny) => {
                     let why = request.block.unwrap_or_else(|| "a hook denied it".into());
@@ -1151,7 +1277,7 @@ async fn permit(
                 return Err(refuse(format!(
                     "This needs a person's approval ({reason}), and this headless run can't ask. \
                      Work without it, or tell the user which permission rule to add \
-                     (`[permissions] allow` in crack's config) or which --permission-mode to use."
+                     (`[permissions] allow` in mage's config) or which --permission-mode to use."
                 )));
             };
             // Review mode: a patch is shown file by file, hunk by hunk, like edits.
@@ -1162,7 +1288,7 @@ async fn permit(
                 crate::policy::suggest_rule(name, input, &config.policy.root, &config.policy.cwd);
             // Notification hooks run alongside, without holding up the question.
             let hooks = config.hooks.clone();
-            let message = format!("crack needs your permission: {}", tools::title(name, input));
+            let message = format!("mage needs your permission: {}", tools::title(name, input));
             tokio::spawn(async move {
                 hooks
                     .run("Notification", None, json!({"message": message}))
@@ -1249,6 +1375,55 @@ seeing it. Include, under short markdown headings:
 - the todo list and anything still open or failing;
 - the exact next step.
 Be concise but leave out nothing needed to continue. Reply with the summary only.";
+
+/// The end of a message's thinking (its last sentence or so), when it has any.
+fn last_thought(message: &Message) -> Option<String> {
+    let thinking: String = message
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Thinking { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let thinking = thinking.trim();
+    if thinking.is_empty() {
+        return None;
+    }
+    let tail: Vec<char> = thinking.chars().rev().take(160).collect();
+    let tail: String = tail.into_iter().rev().collect();
+    let start = tail
+        .trim_end_matches(['.', '!', ' '])
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |i| i + 1);
+    Some(tail[start..].trim().to_owned())
+}
+
+/// Resolves once the user has sent a note for the running turn.
+async fn aside_waiting(asides: &std::sync::Mutex<Vec<String>>) {
+    loop {
+        if !asides.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+/// Whether to compact before the next request: the conversation fills `compact_at` of
+/// the window, or leaves too little room for a reply (see [`fit_output`]). Without the
+/// second test a conversation just under `compact_at` has its replies squeezed to a
+/// few thousand tokens and long tool calls (a whole file) get cut off. Too little is
+/// under the configured limit, 8k, or an eighth of the window, whichever is least.
+pub(crate) fn needs_compaction(
+    window: u64,
+    context: u64,
+    compact_at: f64,
+    max_tokens: u32,
+) -> bool {
+    let wanted = (max_tokens as u64).min(8_192).min(window / 8);
+    context as f64 > window as f64 * compact_at
+        || (fit_output(u32::MAX, Some(window), context) as u64) < wanted
+}
 
 /// The output limit to ask for: the configured one, unless the prompt leaves less room
 /// than that in the context window (with a margin for the estimate), in which case what
@@ -1358,17 +1533,104 @@ pub async fn compact(
             &mut sink,
         )
         .await?;
-    let summary = completion.message.text();
+    let mut summary = completion.message.text();
     if summary.trim().is_empty() {
         anyhow::bail!("the model returned an empty summary");
     }
     spent.add(completion.usage);
+    // Small models write a few lines for an hour's work (31k tokens → 771), and the
+    // session loses its thread. Ask once more for a full one.
+    let before = estimate_tokens(history);
+    let written = (summary.len() / 4) as u64;
+    if too_short(written, before) {
+        request_history.push(completion.message.clone());
+        request_history.push(Message::user_text(format!(
+            "That summary is far too short to continue from (about {written} tokens for a \
+             {before}-token session). Write it again in full: every file created or changed and \
+             how, the exact errors and commands with their results, decisions made, what works \
+             and what doesn't, and the exact next step. Reply with the summary only."
+        )));
+        let mut sink = |_| {};
+        let retry = config
+            .endpoint
+            .complete(
+                client,
+                ChatRequest {
+                    model: &config.model,
+                    system: "You write precise summaries of coding sessions.",
+                    messages: &request_history,
+                    tools: &[],
+                    effort: Effort::Low,
+                    max_tokens: 16_000,
+                    compaction: false,
+                    clear_tool_results_at: None,
+                    web_search: false,
+                    sampling: Default::default(),
+                },
+                &mut sink,
+            )
+            .await;
+        if let Ok(retry) = retry {
+            spent.add(retry.usage);
+            let text = retry.message.text();
+            if text.len() > summary.len() {
+                summary = text;
+            }
+        }
+    }
+    let recent = recent_exchange(history, 6_000);
     Ok((
         vec![Message::user_text(format!(
-            "This conversation was compacted to save context. Summary of everything so far:\n\n{summary}\n\n{next}"
+            "This conversation was compacted to save context. Summary of everything so far:\n\n{summary}\n\n\
+             The last messages before compacting, verbatim (tool output shortened):\n\n{recent}\n\n{next}"
         ))],
         spent,
     ))
+}
+
+/// A summary under 4% of a session of 8k tokens or more is too thin to work from.
+fn too_short(summary_tokens: u64, session_tokens: u64) -> bool {
+    session_tokens >= 8_000 && summary_tokens * 25 < session_tokens
+}
+
+/// The end of the conversation as plain text, newest last, at most about `limit`
+/// characters: what the model was doing just before compacting.
+fn recent_exchange(history: &[Message], limit: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for message in history.iter().rev() {
+        let who = if message.role == Role::User {
+            "user"
+        } else {
+            "assistant"
+        };
+        for part in message.parts.iter().rev() {
+            let line = match part {
+                Part::Text { text } if !text.trim().is_empty() => {
+                    format!("[{who}] {}", text.trim())
+                }
+                Part::ToolUse { name, input, .. } => format!("[assistant called {name}] {input}"),
+                Part::ToolResult { content, .. } => {
+                    let short: String = content.chars().take(800).collect();
+                    let more = if content.chars().count() > 800 {
+                        " …"
+                    } else {
+                        ""
+                    };
+                    format!("[result] {}{more}", short.trim())
+                }
+                _ => continue,
+            };
+            used += line.len();
+            if used > limit && !lines.is_empty() {
+                lines.reverse();
+                return lines.join("\n");
+            }
+            lines.push(line);
+        }
+    }
+    lines.reverse();
+    lines.join("\n")
 }
 
 /// Asks Claude to compact the conversation itself (on-demand server compaction) and
@@ -1809,6 +2071,50 @@ fn request_was_wrong(error: &anyhow::Error) -> bool {
     text.contains("http 400") || text.contains("http 422")
 }
 
+/// With notes or Python used this turn: a note asking the model to fix the numbers in its
+/// answer that are one digit off a number in the tool results.
+fn misquoted(history: &[Message], answer: &str) -> Option<String> {
+    let turn = history
+        .iter()
+        .rposition(|m| {
+            m.role == crate::providers::Role::User
+                && m.parts.iter().any(|p| matches!(p, Part::Text { .. }))
+        })
+        .unwrap_or(0);
+    let mut evidence = String::new();
+    let mut used = false;
+    for message in &history[turn..] {
+        for part in &message.parts {
+            match part {
+                // The model's own text isn't evidence (the answer may be in the history).
+                Part::Text { text } if message.role == crate::providers::Role::User => {
+                    evidence.push_str(text)
+                }
+                // Tool inputs aren't evidence either: `plan` is the model's own sums.
+                Part::ToolUse { name, .. } => {
+                    used |= name == "search_notes" || name == "run_python";
+                }
+                Part::ToolResult { content, .. } => evidence.push_str(content),
+                _ => {}
+            }
+            evidence.push('\n');
+        }
+    }
+    let found = crate::notes::misquoted_numbers(answer, &evidence);
+    if !used || found.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = found
+        .iter()
+        .map(|(written, near)| format!("you wrote {written}, but the tool results have {near}"))
+        .collect();
+    Some(format!(
+        "Check your numbers against the tool results: {}. Give your final answer again, with \
+         every number exactly as the tools returned it.",
+        list.join("; ")
+    ))
+}
+
 /// The same call this many times in a row gets a warning with its result, and from
 /// `LOOP_REFUSE` on it isn't run.
 const LOOP_WARN: usize = 3;
@@ -1840,6 +2146,44 @@ fn unkept_promise(text: &str) -> Option<String> {
 }
 
 /// `task` and the team tools run concurrently (they may wait on subagents).
+/// The `mixture` tool: the models' answers weighed into one, each request's usage
+/// logged under its own model.
+async fn run_mixture(
+    config: &TurnConfig,
+    ctx: &ToolContext,
+    input: &serde_json::Value,
+    events: &Events,
+) -> tools::ToolOutput {
+    let title = tools::title("mixture", input);
+    let Some(mixture) = &config.mixture else {
+        return tools::ToolOutput::error("No [mixture] models are set up.".to_owned(), title);
+    };
+    let question = match crate::mixture::question(input) {
+        Ok(q) => q,
+        Err(error) => return tools::ToolOutput::error(error.to_string(), title),
+    };
+    match crate::mixture::run(mixture, question, &ctx.http).await {
+        Ok((text, usage)) => {
+            let project = crate::memory::project_key(&ctx.cwd);
+            let mut spent = 0.0;
+            for (model_ref, usage, caps) in usage {
+                let cost = caps.cost(&usage);
+                spent += cost.unwrap_or(0.0);
+                crate::usage::get().record(&ctx.session_id, &project, &model_ref, &usage, cost);
+            }
+            let _ = events.send(AgentEvent::Cost(spent));
+            tools::ToolOutput::ok(
+                text,
+                tools::ToolMeta {
+                    title,
+                    ..Default::default()
+                },
+            )
+        }
+        Err(error) => tools::ToolOutput::error(format!("{error:#}"), title),
+    }
+}
+
 fn is_team_tool(name: &str) -> bool {
     name == "task" || crate::delegate::TEAM_TOOLS.contains(&name)
 }
@@ -2038,6 +2382,59 @@ fn inject(history: &mut Vec<Message>, text: &str) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_note_for_the_running_turn_is_noticed_at_once() {
+        let asides = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sender = asides.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            sender.lock().unwrap().push("use port 8080".to_owned());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), aside_waiting(&asides))
+            .await
+            .expect("the note was noticed");
+    }
+
+    #[test]
+    fn notes_answers_misquoting_python_are_sent_back() {
+        let turn = |tool: &str, answer: &str| {
+            let history = vec![
+                Message::user_text("Rent after the rise, with the other costs?"),
+                Message {
+                    role: Role::Assistant,
+                    parts: vec![Part::ToolUse {
+                        id: "1".into(),
+                        name: tool.into(),
+                        input: json!({"plan": "1920 + 296 = 2116", "code": "print(1920 + 296)"}),
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    parts: vec![Part::ToolResult {
+                        id: "1".into(),
+                        content: "2216".into(),
+                        is_error: false,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    parts: vec![Part::Text {
+                        text: answer.into(),
+                    }],
+                },
+            ];
+            misquoted(&history, answer)
+        };
+        let note = turn("run_python", "It comes to $2,116 a month.").expect("sent back");
+        assert!(
+            note.contains("you wrote 2,116, but the tool results have 2216"),
+            "{note}"
+        );
+        assert_eq!(turn("run_python", "It comes to $2,216 a month."), None);
+        // Only after notes or Python: a coding turn is left alone.
+        assert_eq!(turn("bash", "It comes to $2,116 a month."), None);
+    }
+
     /// A conversation of `n` tool calls, each with `size` characters of output.
     fn calls(n: usize, size: usize) -> Vec<Message> {
         let mut history = vec![Message::user_text("go")];
@@ -2079,7 +2476,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_patch_accepted_in_part_writes_only_the_kept_hunks() {
-        let dir = std::env::temp_dir().join(format!("crack-review-patch-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-review-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
         std::fs::write(dir.join("a.txt"), &old).unwrap();
@@ -2102,6 +2499,40 @@ mod tests {
     #[test]
     fn output_limits_fit_the_window() {
         assert_eq!(fit_output(64_000, None, 500_000), 64_000);
+        // A 771-token summary of a 31k session is too short; 3k isn't.
+        assert!(too_short(771, 31_670));
+        assert!(!too_short(3_000, 31_670));
+        assert!(!too_short(100, 5_000));
+        let thought = Message {
+            role: Role::Assistant,
+            parts: vec![Part::Thinking {
+                text: "The server exits. Let me add some debug prints.".into(),
+                signature: None,
+                redacted: None,
+                model: None,
+            }],
+        };
+        assert_eq!(
+            last_thought(&thought).as_deref(),
+            Some("Let me add some debug prints.")
+        );
+        let history = vec![
+            Message::user_text("run it"),
+            thought,
+            Message::user_text("ok"),
+        ];
+        let recent = recent_exchange(&history, 6_000);
+        assert!(
+            recent.starts_with("[user] run it") && recent.ends_with("[user] ok"),
+            "{recent}"
+        );
+        // 25,680 of 32,768 is under 80%, but leaves only ~2.9k for a reply: compact.
+        assert!(needs_compaction(32_768, 25_680, 0.8, 16_384));
+        assert!(!needs_compaction(32_768, 20_000, 0.8, 16_384));
+        assert!(!needs_compaction(131_072, 25_680, 0.8, 16_384));
+        assert!(needs_compaction(131_072, 106_000, 0.8, 16_384));
+        // A small window isn't compacted on every turn.
+        assert!(!needs_compaction(8_192, 3_000, 0.8, 16_384));
         assert_eq!(fit_output(64_000, Some(1_000_000), 100_000), 64_000);
         // 200k window, 150k prompt: about 25k left.
         let fitted = fit_output(64_000, Some(200_000), 150_000);

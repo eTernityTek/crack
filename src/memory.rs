@@ -262,7 +262,7 @@ impl Memories {
     /// Writes this project's memories as markdown, for a team to review and commit.
     pub fn export(&self, project: &str) -> anyhow::Result<String> {
         let mut out = String::from(
-            "# Project memory\n\nFacts crack remembers about this project. Edit freely; this file is a snapshot.\n",
+            "# Project memory\n\nFacts mage remembers about this project. Edit freely; this file is a snapshot.\n",
         );
         for kind in KINDS {
             let items: Vec<Memory> = self
@@ -290,11 +290,11 @@ impl Memories {
     }
 }
 
-/// The shared memory store (in crack's database).
+/// The shared memory store (in mage's database).
 pub fn get() -> &'static Memories {
     static MEMORIES: OnceLock<Memories> = OnceLock::new();
     MEMORIES.get_or_init(|| {
-        Memories::open_at(&crate::config::data_dir().join("crack.db"))
+        Memories::open_at(&crate::config::data_dir().join("mage.db"))
             .expect("couldn't open the memory database")
     })
 }
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn remember_recall_and_isolation() {
-        let path = std::env::temp_dir().join(format!("crack-memory-{}.db", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("mage-memory-{}.db", uuid::Uuid::new_v4()));
         let m = Memories::open_at(&path).unwrap();
         let a = m
             .add(

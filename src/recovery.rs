@@ -1,4 +1,4 @@
-//! Crash recovery: turns that were running when crack stopped.
+//! Crash recovery: turns that were running when mage stopped.
 //!
 //! While a turn runs, `running:<session>` holds the project; the starting snapshot
 //! is kept under `turn-before:<session>`. Both are cleared when the turn ends, so
@@ -59,7 +59,7 @@ fn start_time(pid: u32) -> Option<String> {
     rest.split_whitespace().nth(19).map(str::to_owned)
 }
 
-/// Records a running shell command's process group, so that if crack is killed before
+/// Records a running shell command's process group, so that if mage is killed before
 /// the command ends, the next start can stop what it left running.
 pub fn track_group(pgid: u32) {
     #[cfg(target_os = "linux")]
@@ -77,7 +77,7 @@ pub fn untrack_group(pgid: u32) {
     crate::store::get().set_kv(&format!("pgroup:{pgid}"), String::new());
 }
 
-/// Stops process groups left by a crack that no longer runs. Returns how many.
+/// Stops process groups left by a mage that no longer runs. Returns how many.
 #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
 pub fn reap_orphans() -> usize {
     let mut reaped = 0;
@@ -92,7 +92,7 @@ pub fn reap_orphans() -> usize {
         ) else {
             continue;
         };
-        // Its crack is still running (this one or another window): leave it alone.
+        // Its mage is still running (this one or another window): leave it alone.
         if unsafe { libc::kill(owner, 0) } == 0 {
             continue;
         }
@@ -103,7 +103,7 @@ pub fn reap_orphans() -> usize {
             reaped += 1;
             tracing::info!(
                 pgid,
-                "stopped a shell command left by a crack that was killed"
+                "stopped a shell command left by a mage that was killed"
             );
         }
         untrack_group(pgid);

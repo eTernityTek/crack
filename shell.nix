@@ -1,4 +1,4 @@
-# Development shell for crack (a GPUI coding agent).
+# Development shell for mage (a GPUI coding agent).
 #   nix-shell            (or `nix develop` via flake.nix)
 { pkgs ? import <nixpkgs> { } }:
 
@@ -20,7 +20,7 @@ let
   ];
 in
 pkgs.mkShell {
-  name = "crack";
+  name = "mage";
 
   packages = with pkgs; [
     # rustup reads rust-toolchain.toml.
@@ -29,6 +29,17 @@ pkgs.mkShell {
     git
     ripgrep
     ffmpeg
+    # The kanban: its CSS build and mock servers (Node), and SAML (libxml2, xmlsec1).
+    nodejs
+    kubernetes-helm
+    libxml2
+    xmlsec
+    libxslt
+    libtool
+    openssl
+    rustPlatform.bindgenHook
+    # The Mercurial tools' tests.
+    mercurial
     just
   ] ++ runtimeLibs;
 

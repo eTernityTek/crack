@@ -32,7 +32,8 @@ jobs:
             pkg-config cmake clang git jq \
             libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-xcb-dev libxcb1-dev libvulkan1
+            libx11-xcb-dev libxcb1-dev libvulkan1 \
+            libclang-dev libxml2-dev libxmlsec1-dev libssl-dev
 
       # rustup reads rust-toolchain.toml (a pinned version, with rustfmt and clippy).
       - name: Install Rust
@@ -53,7 +54,7 @@ jobs:
       - name: Format, lint and test every build type
         run: just check
 
-  # macOS and Windows: build, lint and test (crack's main platform is Linux; these
+  # macOS and Windows: build, lint and test (mage's main platform is Linux; these
   # catch breakage until they're tested on real machines).
   other-platforms:
     name: ${{ matrix.os }}
@@ -120,12 +121,12 @@ jobs:
       - name: Headless smoke test against the mock
         shell: bash
         run: |
-          cargo build --bin crack --examples
+          cargo build --bin mage --examples
           MOCK_ADDR=127.0.0.1:8765 ./target/debug/examples/mock_provider > mock.txt 2>&1 &
           sleep 3
           set +e
-          CRACK_BASE_URL=http://127.0.0.1:8765/v1 CRACK_DATA_DIR="$RUNNER_TEMP/crack" \
-            ./target/debug/crack run -m custom/mock --format json "say: hello from CI" > out.json 2> err.txt
+          MAGE_BASE_URL=http://127.0.0.1:8765/v1 MAGE_DATA_DIR="$RUNNER_TEMP/mage" \
+            ./target/debug/mage run -m custom/mock --format json "say: hello from CI" > out.json 2> err.txt
           status=$?
           cat out.json err.txt
           if [ $status -ne 0 ] || ! grep -q '"type":"done"' out.json; then

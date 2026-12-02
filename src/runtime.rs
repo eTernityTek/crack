@@ -10,7 +10,7 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 pub fn get() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .thread_name("crack")
+            .thread_name("mage")
             .worker_threads(4)
             .enable_all()
             .build()

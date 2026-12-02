@@ -376,6 +376,8 @@ impl Session {
                     meta.detail = Some(text.clone());
                 }
             }
+            // Shown on the status line while it lasts; Compacted records the result.
+            AgentEvent::Compacting => {}
             AgentEvent::SubagentUsage(usage) => self.usage.add(*usage),
             AgentEvent::Cost(cost) => self.cost += cost,
             AgentEvent::PromptBlocked(reason) => {
@@ -543,7 +545,7 @@ impl Session {
         self.dirty_from = self.entries.len();
     }
 
-    /// Cleans up a turn that never finished because crack stopped (a crash, a kill):
+    /// Cleans up a turn that never finished because mage stopped (a crash, a kill):
     /// tools still running become failures, a tool call without a result gets one, so
     /// the conversation can go on, and the turn gets an undo record when its starting
     /// snapshot (`before`) is known.
@@ -566,7 +568,7 @@ impl Session {
                 )
             {
                 *state = ToolState::Error;
-                meta.detail = Some("crack closed before this finished".into());
+                meta.detail = Some("mage closed before this finished".into());
                 pending.push(id.clone());
                 self.dirty_from = self.dirty_from.min(index);
             }
@@ -583,7 +585,7 @@ impl Session {
                         Some(crate::providers::Part::ToolResult {
                             id: id.clone(),
                             content:
-                                "crack closed before this tool finished; it may have partly run."
+                                "mage closed before this tool finished; it may have partly run."
                                     .into(),
                             is_error: true,
                         })
@@ -629,9 +631,9 @@ impl Session {
         }
         self.entries.push(Entry::Notice {
             text: if pending.is_empty() {
-                "crack closed before this turn finished.".into()
+                "mage closed before this turn finished.".into()
             } else {
-                format!("crack closed before this turn finished; {} tool call(s) may have partly run. Undo (ctrl-x u) restores the files.", pending.len())
+                format!("mage closed before this turn finished; {} tool call(s) may have partly run. Undo (ctrl-x u) restores the files.", pending.len())
             },
         });
         self.updated = now();

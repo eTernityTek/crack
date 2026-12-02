@@ -3,7 +3,7 @@
 //! resources through `read_mcp_resource` and `@server:uri`, and their prompts as
 //! `/server:prompt` commands.
 //!
-//! Servers come from `[mcp.<name>]` in crack's config and from `.mcp.json` files
+//! Servers come from `[mcp.<name>]` in mage's config and from `.mcp.json` files
 //! (Claude Code's format: `{"mcpServers": {...}}`) in the project. Two transports:
 //! stdio (a local command) and Streamable HTTP (a URL), with OAuth sign-in for HTTP
 //! servers that need it.
@@ -55,6 +55,10 @@ impl McpServerConfig {
 
 /// Expands `${VAR}` and `${VAR:-default}` from the environment.
 fn expand(value: &str) -> String {
+    // A whole value can name a password manager's entry.
+    if crate::secrets::is_reference(value) {
+        return crate::secrets::resolve(value);
+    }
     let mut out = String::new();
     let mut rest = value;
     while let Some(start) = rest.find("${") {
@@ -84,7 +88,7 @@ fn expanded(mut config: McpServerConfig) -> McpServerConfig {
 }
 
 /// All configured servers: `.mcp.json` from the project root down to the working
-/// directory, then crack's config (which wins on a name clash).
+/// directory, then mage's config (which wins on a name clash).
 pub fn configured(cwd: &Path, config: &Config) -> BTreeMap<String, McpServerConfig> {
     #[derive(Deserialize)]
     struct McpJson {
@@ -119,7 +123,7 @@ pub fn configured(cwd: &Path, config: &Config) -> BTreeMap<String, McpServerConf
 pub enum Status {
     Connecting,
     Connected,
-    /// The server wants OAuth: sign in from the MCP picker or `crack mcp login`.
+    /// The server wants OAuth: sign in from the MCP picker or `mage mcp login`.
     NeedsAuth,
     Failed(String),
     Disabled,
@@ -209,7 +213,7 @@ fn exposed_name(server: &str, tool: &str) -> String {
     name
 }
 
-/// Receives server notifications: list changes refresh what crack offers.
+/// Receives server notifications: list changes refresh what mage offers.
 #[derive(Clone)]
 struct Handler {
     hub: Weak<McpHub>,
@@ -221,7 +225,7 @@ impl ClientHandler for Handler {
         // The `initialize` handshake works with every server in use today.
         ClientConfig::new(
             ClientCapabilities::default(),
-            Implementation::new("crack", env!("CARGO_PKG_VERSION")),
+            Implementation::new("mage", env!("CARGO_PKG_VERSION")),
         )
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
@@ -247,7 +251,7 @@ impl Handler {
         match list_everything(&self.server, peer).await {
             Ok(lists) => hub.store_lists(&self.server, lists),
             Err(error) => eprintln!(
-                "crack: MCP server {}: refresh failed: {error:#}",
+                "mage: MCP server {}: refresh failed: {error:#}",
                 self.server
             ),
         }
@@ -592,7 +596,7 @@ impl McpHub {
         manager.set_credential_store(FileStore { url: url.clone() });
         let mut state = OAuthState::Unauthorized(manager);
         state
-            .start_authorization(AuthorizationRequest::new(&redirect).with_client_name("crack"))
+            .start_authorization(AuthorizationRequest::new(&redirect).with_client_name("mage"))
             .await
             .context("starting sign-in")?;
         open(state.get_authorization_url().await?);
@@ -718,9 +722,9 @@ async fn accept_callback(listener: &tokio::net::TcpListener, name: &str) -> anyh
             continue;
         }
         let body = format!(
-            "<!doctype html><meta charset=utf-8><title>crack</title>\
+            "<!doctype html><meta charset=utf-8><title>mage</title>\
              <body style=\"font-family:sans-serif;padding:3em\">\
-             <h2>Signed in to {name}</h2><p>You can close this tab and go back to crack.</p>"
+             <h2>Signed in to {name}</h2><p>You can close this tab and go back to mage.</p>"
         );
         let _ = socket
             .write_all(
@@ -740,7 +744,7 @@ async fn accept_callback(listener: &tokio::net::TcpListener, name: &str) -> anyh
 #[cfg(test)]
 static TEST_CREDENTIALS: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
-/// crack's credentials file, where OAuth tokens are kept.
+/// mage's credentials file, where OAuth tokens are kept.
 fn credentials_file() -> anyhow::Result<std::path::PathBuf> {
     #[cfg(test)]
     if let Some(path) = TEST_CREDENTIALS.lock().unwrap().clone() {
@@ -749,7 +753,7 @@ fn credentials_file() -> anyhow::Result<std::path::PathBuf> {
     config::credentials_path().ok_or_else(|| anyhow!("no config directory"))
 }
 
-/// OAuth tokens in crack's credentials file (0600), per server URL.
+/// OAuth tokens in mage's credentials file (0600), per server URL.
 struct FileStore {
     url: String,
 }

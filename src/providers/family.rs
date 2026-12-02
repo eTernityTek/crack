@@ -88,7 +88,7 @@ pub fn of(model: &str) -> Family {
     }
 }
 
-/// How long a response stream may go quiet before crack gives up on it. Reasoning
+/// How long a response stream may go quiet before mage gives up on it. Reasoning
 /// models can think for minutes before the first visible token.
 pub fn stream_idle(model: &str) -> std::time::Duration {
     let id = short_id(model);

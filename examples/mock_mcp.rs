@@ -1,4 +1,4 @@
-//! A small MCP server for testing crack's MCP client.
+//! A small MCP server for testing mage's MCP client.
 //!
 //!   cargo run --example mock_mcp                 # stdio
 //!   cargo run --example mock_mcp -- --http 8766  # Streamable HTTP on 127.0.0.1:8766/mcp

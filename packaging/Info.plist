@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Crack</string>
-  <key>CFBundleDisplayName</key><string>Crack</string>
-  <key>CFBundleIdentifier</key><string>io.github.livelaughlizard.crack</string>
-  <key>CFBundleExecutable</key><string>crack</string>
-  <key>CFBundleIconFile</key><string>crack</string>
+  <key>CFBundleName</key><string>MAGE</string>
+  <key>CFBundleDisplayName</key><string>MAGE</string>
+  <key>CFBundleIdentifier</key><string>io.github.livelaughlizard.mage</string>
+  <key>CFBundleExecutable</key><string>mage</string>
+  <key>CFBundleIconFile</key><string>mage</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundleVersion</key><string>@VERSION@</string>

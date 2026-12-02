@@ -1,4 +1,4 @@
-//! What crack knows about a model: its context window, output limit and prices.
+//! What mage knows about a model: its context window, output limit and prices.
 //!
 //! Built-in values cover the Claude family (from Anthropic's published table) and
 //! sensible guesses by model family elsewhere. Servers that report a context length

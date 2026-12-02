@@ -2,7 +2,7 @@
 //! instruction files (AGENTS.md).
 //!
 //! Instruction files, in order:
-//! 1. global: `~/.config/crack/AGENTS.md`, or `~/.claude/CLAUDE.md` when it is absent;
+//! 1. global: `~/.config/mage/AGENTS.md`, or `~/.claude/CLAUDE.md` when it is absent;
 //! 2. project: from the project root (the nearest `.git` above the working directory,
 //!    or the working directory itself) down to the working directory, `AGENTS.md` in
 //!    each directory, or `CLAUDE.md` where a directory has no AGENTS.md;
@@ -14,7 +14,7 @@ use crate::tools::Agent;
 use std::path::{Path, PathBuf};
 
 const BASE_PROMPT: &str = "\
-You are crack, an interactive coding agent. You work in the user's project directory \
+You are MAGE, an interactive coding agent. You work in the user's project directory \
 and help with software engineering: fixing bugs, adding features, refactoring, explaining \
 code, running builds and tests.
 
@@ -54,7 +54,7 @@ requirements are ambiguous. The user will switch to Build mode to carry the plan
 /// The nearest directory above `cwd` that holds `.git`, or `cwd` itself.
 pub fn project_root(cwd: &Path) -> PathBuf {
     cwd.ancestors()
-        .find(|dir| dir.join(".git").exists())
+        .find(|dir| dir.join(".git").exists() || dir.join(".hg").is_dir())
         .unwrap_or(cwd)
         .to_owned()
 }
@@ -250,7 +250,7 @@ fn family_prompts(model: &str, agent: Agent) -> Vec<&'static str> {
     out
 }
 
-/// How crack gets better at a project over time.
+/// How mage gets better at a project over time.
 const LEARNING_PROMPT: &str = "\n# Learning\n\
 You keep what you learn for later sessions. Facts (the user's preferences and corrections, how the \
 project works, decisions, gotchas) go in memories with `remember`. Procedures go in skills: when you \
@@ -280,6 +280,9 @@ impl SystemPrompt<'_> {
         ));
         if let Some(branch) = git_branch(self.cwd) {
             out.push_str(&format!("Git branch: {branch}\n"));
+        }
+        if crate::hg::is_hg_repo(self.cwd) {
+            out.push_str("Is a Mercurial repository: yes (use the hg_ tools)\n");
         }
         out.push_str(&format!(
             "Platform: {} ({})\n",
