@@ -253,6 +253,10 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   the Close link and a click outside. Each section, an open list and a search are
   checked by screenshot; the clicking isn't.
 
+- [ ] **The queued message's remove button**: now a larger, bold, red "×" with a
+  background on hover. Check: queue two messages during a turn, see that the "×"
+  stands out without crowding the row, and click one to drop just that message.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release

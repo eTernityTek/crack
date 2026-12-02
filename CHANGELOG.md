@@ -19,6 +19,20 @@ release's description, so write it before tagging.
 - **Voice:** the wake word is "hey mage".
 - Earlier entries below say MAGE where they were written for crack.
 
+### Selecting and copying text, and smaller windows
+
+- **Select and copy from the conversation.** Drag over messages, code blocks and tool
+  output, including across several of them; double-click takes a word, triple-click a
+  paragraph, and shift-click extends the selection. `ctrl-c` copies the selection (with
+  nothing selected it still clears the prompt) and `ctrl-shift-c` always copies. On Linux,
+  selecting also fills the middle-click selection.
+- **Paste:** `ctrl-v`, `ctrl-shift-v` and `shift-insert` paste into the prompt, and a
+  middle click in the prompt pastes the selection on Linux.
+- **The window can be much smaller.** The minimum is 560x400 instead of 900x750, so it
+  can share a small screen. New windows still open at 900x750 or larger. The start
+  screen drops the logo in a short window and scrolls what is above the prompt, so the
+  prompt always stays on screen.
+
 ## v0.3.0
 
 ### Kanban, built in

@@ -761,11 +761,13 @@ mod tests {
     fn python_code_is_passed_through_unchanged() {
         let code = "print('it\\'s')\nprint(\"ok\")";
         let command = python_command(code);
-        let out = std::process::Command::new("bash")
-            .args([
-                "-c",
-                &format!("printf %s {}", command.trim_start_matches("python3 -I -c ")),
-            ])
+        // The same shell the `bash` tool runs in: on Windows, plain `bash` is WSL's launcher.
+        let argv = crate::procs::shell_argv(&format!(
+            "printf %s {}",
+            command.trim_start_matches("python3 -I -c ")
+        ));
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), code);

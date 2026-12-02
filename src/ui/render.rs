@@ -383,10 +383,15 @@ impl MageView {
                         .child(
                             div()
                                 .id(("unqueue", i))
+                                // Red and larger than the row's text, so it's easy to find.
                                 .flex_none()
-                                .px(px(4.))
-                                .text_color(theme::muted())
-                                .hover(|d| d.text_color(theme::text()))
+                                .px(px(6.))
+                                .rounded(px(4.))
+                                .text_size(px(18.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::error())
+                                .hover(|d| d.bg(theme::raised_high()))
                                 .cursor_pointer()
                                 .child("\u{00d7}")
                                 .on_click(cx.listener(move |this, _, _, cx| this.unqueue(i, cx))),
