@@ -33,10 +33,7 @@ enum Scope {
 
 impl MageView {
     fn snapshots(&self) -> Option<Snapshots> {
-        Snapshots::open(
-            &crate::context::project_root(&self.ws.cwd),
-            &self.session.id,
-        )
+        Snapshots::open(&self.ws.root, &self.session.id)
     }
 
     fn busy(&mut self, cx: &mut Context<Self>) -> bool {

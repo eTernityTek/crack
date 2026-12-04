@@ -7,8 +7,9 @@
 //! content, and after the first one only re-reads files whose size or time changed.
 //!
 //! Some folders are never snapshotted: the home folder, anything above it, and the
-//! private folders where keys and app data live. Files that look like secrets are left
-//! out of every snapshot. Taking a snapshot can be interrupted, and gives up rather
+//! private folders where keys and app data live. Files that look like secrets, and
+//! build output (`target/`, `node_modules/` and the like), are left out of every
+//! snapshot. Taking a snapshot can be interrupted, and gives up rather
 //! than copy a huge amount of data or run without end.
 //!
 //! A turn's checkpoint holds the tree from before its first change and the tree from
@@ -115,6 +116,22 @@ fn is_sensitive(project: &Path, relative: &str) -> bool {
             .any(|end| name.ends_with(end))
 }
 
+/// Folders of build output and installed dependencies. They're rebuilt rather than
+/// edited, can run to gigabytes, and rewriting them on every build made snapshots
+/// slow (in projects without a `.gitignore`), so they're never snapshotted.
+const BUILD_OUTPUT: &[&str] = &["target", "node_modules", ".venv", "__pycache__"];
+
+/// Whether a path (relative to the project) is inside a build output folder.
+fn is_build_output(relative: &str) -> bool {
+    Path::new(relative)
+        .components()
+        .any(|part| BUILD_OUTPUT.contains(&part.as_os_str().to_string_lossy().as_ref()))
+}
+
+/// Whether a path stays out of snapshots: a secret, or build output.
+fn left_out(project: &Path, relative: &str) -> bool {
+    is_build_output(relative) || is_sensitive(project, relative)
+}
 /// The NUL-separated names in git's output.
 fn names(output: &[u8]) -> impl Iterator<Item = &str> {
     output
@@ -196,6 +213,14 @@ impl Snapshots {
                 snapshots.git_dir.join("mage-project"),
                 snapshots.work_tree.display().to_string(),
             );
+        }
+        // Git doesn't even look inside build output (written each time, so stores made
+        // before this get it too).
+        let exclude: String = BUILD_OUTPUT.iter().map(|d| format!("{d}/\n")).collect();
+        let exclude_file = snapshots.git_dir.join("info/exclude");
+        if std::fs::read_to_string(&exclude_file).ok().as_deref() != Some(exclude.as_str()) {
+            let _ = std::fs::create_dir_all(snapshots.git_dir.join("info"));
+            let _ = std::fs::write(&exclude_file, exclude);
         }
         // Start from another session's index, so the first snapshot can skip unchanged files.
         if !snapshots.index.exists()
@@ -282,13 +307,13 @@ impl Snapshots {
                 Err(TryLockError::WouldBlock) => std::thread::sleep(POLL),
             }
         };
-        // Secrets an earlier version recorded are dropped from the index.
+        // Secrets and build output an earlier version recorded are dropped from the index.
         let tracked = self.git_unless(&["ls-files", "-z"], Vec::new(), &check)?;
-        let secrets = nul_list(names(&tracked).filter(|p| is_sensitive(&self.work_tree, p)));
-        if !secrets.is_empty() {
+        let dropped = nul_list(names(&tracked).filter(|p| left_out(&self.work_tree, p)));
+        if !dropped.is_empty() {
             self.git_unless(
                 &["update-index", "--force-remove", "-z", "--stdin"],
-                secrets,
+                dropped,
                 &check,
             )?;
         }
@@ -309,7 +334,7 @@ impl Snapshots {
         for path in names(&listing) {
             check()?;
             // A name ending in `/` is a repository inside the project: not ours to copy.
-            if path.ends_with('/') || is_sensitive(&self.work_tree, path) {
+            if path.ends_with('/') || left_out(&self.work_tree, path) {
                 continue;
             }
             let file = self.work_tree.join(path);
@@ -418,7 +443,7 @@ impl Snapshots {
         let mut fields = out.split('\0').filter(|s| !s.is_empty());
         let mut files = Vec::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-            if !is_sensitive(&self.work_tree, path) {
+            if !left_out(&self.work_tree, path) {
                 files.push((status.chars().next().unwrap_or('M'), path.to_owned()));
             }
         }
@@ -439,7 +464,7 @@ impl Snapshots {
         let shown = paths
             .iter()
             .map(String::as_str)
-            .filter(|p| !is_sensitive(&self.work_tree, p));
+            .filter(|p| !left_out(&self.work_tree, p));
         args.extend(shown);
         // With every path filtered out, git would diff everything instead.
         if !paths.is_empty() && args.last() == Some(&"--") {
@@ -464,8 +489,8 @@ impl Snapshots {
             .collect();
         let mut restored = Restored::default();
         for path in paths {
-            // A secret an old snapshot holds is left as it is now.
-            if path.starts_with(".git/") || path == ".git" || is_sensitive(&self.work_tree, path) {
+            // A secret or build output an old snapshot holds is left as it is now.
+            if path.starts_with(".git/") || path == ".git" || left_out(&self.work_tree, path) {
                 continue;
             }
             if drifted.contains(path) {
@@ -772,6 +797,42 @@ mod tests {
         }
         assert!(listed.lines().any(|l| l == ".env.example"));
         assert!(listed.lines().any(|l| l == "src/main.rs"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn build_output_stays_out_without_a_gitignore_and_is_dropped_if_recorded() {
+        let (root, s) = setup();
+        std::fs::remove_file(s.work_tree.join(".gitignore")).unwrap();
+        let built = [
+            "target/debug/app",
+            "web/node_modules/x/index.js",
+            ".venv/bin/python",
+            "src/__pycache__/m.pyc",
+        ];
+        for path in built {
+            let file = s.work_tree.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "built\n").unwrap();
+        }
+        // As an older version would have: build output already in the index.
+        s.git(&["add", "-f", "--", "target/debug/app"]).unwrap();
+        let before = s.git(&["write-tree"]).unwrap().trim().to_owned();
+        let tree = s.snapshot().unwrap();
+        let listed = s.git(&["ls-tree", "-r", "--name-only", &tree]).unwrap();
+        for path in built {
+            assert!(!listed.lines().any(|l| l == path), "{path} was recorded");
+        }
+        assert!(listed.lines().any(|l| l == "src/main.rs"));
+        // Dropping it isn't a change a turn made, so undo never deletes it.
+        assert!(
+            !s.changes(&before, &tree)
+                .unwrap()
+                .iter()
+                .any(|(_, p)| p.starts_with("target/"))
+        );
+        // A folder that only contains the word is still recorded.
+        assert!(!is_build_output("src/targets/a.rs"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

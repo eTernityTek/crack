@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Workspace {
     pub cwd: PathBuf,
+    /// The project root above `cwd` (see `context::project_root`), found once: the
+    /// window asks for it on every frame.
+    pub root: PathBuf,
     pub config: Config,
     pub registry: Registry,
     pub skills: Arc<Vec<Skill>>,
@@ -50,6 +53,7 @@ impl Workspace {
         let http = http_client()?;
         let mcp = McpHub::new(crate::mcp::configured(&cwd, &config), http.clone());
         Ok(Workspace {
+            root: context::project_root(&cwd),
             cwd,
             config,
             registry,
@@ -140,6 +144,12 @@ impl Workspace {
         };
         let model_ref = model_ref.to_owned();
         let mixture = self.mixture(&model_ref, provider, &model);
+        let policy = crate::policy::Policy::new(
+            &self.config.permissions,
+            &self.cwd,
+            selection.mode,
+            crate::policy::Sandbox::resolve(&self.config.permissions).active(),
+        );
         Ok(TurnConfig {
             caps: self.registry.caps(&model_ref),
             model_ref: model_ref.clone(),
@@ -172,12 +182,8 @@ impl Workspace {
             agent: selection.agent,
             max_tokens: self.config.max_tokens.unwrap_or(64_000),
             max_steps: None,
-            policy: crate::policy::Policy::new(
-                &self.config.permissions,
-                &self.cwd,
-                selection.mode,
-                crate::policy::Sandbox::resolve(&self.config.permissions).active(),
-            ),
+            live_mode: std::sync::Arc::new(std::sync::Mutex::new(policy.mode)),
+            policy,
             session_rules: Default::default(),
             asides: Default::default(),
             approvals: None,
@@ -270,6 +276,7 @@ impl Workspace {
             cwd: self.cwd.clone(),
             mcp: self.mcp.clone(),
             sandbox: Some(crate::policy::Sandbox::resolve(&self.config.permissions)),
+            live_mode: None,
             skills: self.skills.clone(),
             todos,
             http: self.http.clone(),

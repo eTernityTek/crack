@@ -91,7 +91,7 @@ impl MageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = crate::context::project_root(&self.ws.cwd);
+        let root = self.ws.root.clone();
         let mut mentions = Vec::new();
         for path in paths.paths() {
             if let Some(media_type) = media_type_for_path(path) {

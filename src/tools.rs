@@ -63,6 +63,9 @@ pub struct ToolContext {
     pub mcp: Arc<crate::mcp::McpHub>,
     /// Run shell commands in this sandbox (`None`: run them directly).
     pub sandbox: Option<crate::policy::Sandbox>,
+    /// The running turn's permission mode, which can change mid-turn (`None` outside a
+    /// turn: the sandbox as configured).
+    pub live_mode: Option<Arc<Mutex<crate::policy::Mode>>>,
     /// Instruction files already in the system prompt or loaded by `read`.
     pub loaded: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     /// Snapshots files before the turn first changes them, for undo.
@@ -90,6 +93,18 @@ pub struct ToolContext {
     pub config: Arc<crate::config::Config>,
     /// Trim long, noisy shell output (the full output is saved to a file).
     pub trim_output: bool,
+}
+
+impl ToolContext {
+    /// The sandbox shell commands run in now: YOLO mode (switched to at any point in
+    /// the turn) runs them outside it.
+    pub fn sandbox_now(&self) -> Option<crate::policy::Sandbox> {
+        let sandbox = self.sandbox.clone()?;
+        Some(match &self.live_mode {
+            Some(mode) => sandbox.for_mode(*mode.lock().unwrap_or_else(|e| e.into_inner())),
+            None => sandbox,
+        })
+    }
 }
 
 /// How the interface draws a finished call.
@@ -1426,7 +1441,8 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     // `[shell]` can send commands to a container or another machine instead.
     let remote = ctx.config.shell.argv(command, &workdir, &root)?;
     let remote_none = remote.is_none();
-    let argv: Vec<String> = match &ctx.sandbox {
+    let sandbox = ctx.sandbox_now();
+    let argv: Vec<String> = match &sandbox {
         _ if remote.is_some() => remote.unwrap_or_default(),
         Some(sandbox) if sandbox.active() => crate::policy::sandboxed(command, sandbox, &root)
             .ok_or_else(|| anyhow::anyhow!("the sandbox (bwrap) could not be started"))?,
@@ -1569,7 +1585,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     }
     // A write the sandbox refused: the model can't fix it from here, and left alone it
     // tries workaround after workaround. The turn stops and the user is asked to run it.
-    let sandboxed = remote_none && ctx.sandbox.as_ref().is_some_and(|s| s.active());
+    let sandboxed = remote_none && sandbox.as_ref().is_some_and(|s| s.active());
     // Not only failed commands: `rustup default stable || echo failed` exits 0.
     if sandboxed && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref()) {
         content.push_str(&format!(
@@ -2409,6 +2425,29 @@ pub(crate) mod tests {
         assert_eq!(self_kill_note("cargo test"), None);
     }
 
+    #[cfg(feature = "yolo")]
+    #[test]
+    fn the_sandbox_follows_a_mode_switch_during_the_turn() {
+        use crate::policy::{Mode, Sandbox};
+        let mut ctx = ctx(Path::new("/tmp"));
+        ctx.sandbox = Some(Sandbox {
+            wanted: true,
+            available: true,
+            forced: false,
+            network: true,
+            writable: Vec::new(),
+        });
+        // Outside a turn: as configured.
+        assert!(ctx.sandbox_now().unwrap().active());
+        let mode = Arc::new(Mutex::new(Mode::Normal));
+        ctx.live_mode = Some(mode.clone());
+        assert!(ctx.sandbox_now().unwrap().active());
+        *mode.lock().unwrap() = Mode::Yolo;
+        assert!(!ctx.sandbox_now().unwrap().active());
+        *mode.lock().unwrap() = Mode::Normal;
+        assert!(ctx.sandbox_now().unwrap().active());
+    }
+
     #[test]
     fn writes_the_sandbox_refused_are_told_apart_from_real_permission_errors() {
         let (root, home) = (
@@ -2510,6 +2549,7 @@ pub(crate) mod tests {
             trim_output: true,
             mcp: crate::mcp::McpHub::new(Default::default(), reqwest::Client::new()),
             sandbox: None,
+            live_mode: None,
         }
     }
 

@@ -120,6 +120,9 @@ pub struct TurnConfig {
     /// Notes the user sends while the turn runs (`/btw`); each reaches the model before
     /// its next request. What's left when the turn ends is the caller's to send.
     pub asides: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The permission mode now. It starts as `policy.mode`; the window changes it when
+    /// the user switches mode while the turn runs, so the switch applies at once.
+    pub live_mode: std::sync::Arc<std::sync::Mutex<crate::policy::Mode>>,
     /// Where to ask for approval; `None` (headless) refuses what would need it.
     pub approvals: Option<mpsc::UnboundedSender<ApprovalRequest>>,
     /// How long to wait for an approval answer before the call is refused. `None`
@@ -156,6 +159,20 @@ pub struct TurnConfig {
     pub mixture: Option<crate::mixture::Mixture>,
 }
 
+impl TurnConfig {
+    /// The permission mode now (it can change while the turn runs).
+    pub fn mode(&self) -> crate::policy::Mode {
+        *self.live_mode.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The policy, in the permission mode now.
+    pub fn policy_now(&self) -> crate::policy::Policy {
+        let mut policy = self.policy.clone();
+        policy.mode = self.mode();
+        policy
+    }
+}
+
 /// A model to fall back to.
 #[derive(Clone)]
 pub struct Fallback {
@@ -186,9 +203,10 @@ pub async fn run_turn(
     mut cancel: watch::Receiver<bool>,
 ) -> Vec<Message> {
     let started = Instant::now();
-    // YOLO mode runs commands outside the sandbox (subagents inherit this).
+    // The bash tool follows the live mode: YOLO runs commands outside the sandbox
+    // (subagents inherit this).
     let mut tools = tools;
-    tools.sandbox = tools.sandbox.map(|s| s.for_mode(config.policy.mode));
+    tools.live_mode = Some(config.live_mode.clone());
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
     crate::learn::begin_turn(&tools.session_id);
@@ -918,7 +936,7 @@ pub(crate) async fn turn_loop(
                 .run(
                     "PreToolUse",
                     Some(&name),
-                    json!({"tool_input": tool_input, "permission_mode": config.policy.mode.label()}),
+                    json!({"tool_input": tool_input, "permission_mode": config.mode().label()}),
                 )
                 .await;
             notify(events, &pre.notices);
@@ -1243,8 +1261,7 @@ async fn permit(
     use crate::policy::{Answer, Decision};
     let rules = config.session_rules.lock().unwrap().clone();
     let decision = config
-        .policy
-        .clone()
+        .policy_now()
         .with_session_rules(&rules)
         .check(name, input);
     // A PreToolUse hook can answer the question (allow) or insist on one (ask);
@@ -1303,7 +1320,7 @@ async fn permit(
                 )));
             };
             // Review mode: a patch is shown file by file, hunk by hunk, like edits.
-            if name == "apply_patch" && config.policy.mode == crate::policy::Mode::Review {
+            if name == "apply_patch" && config.mode() == crate::policy::Mode::Review {
                 return review_patch(config, id, input, &reason, events, approvals).await;
             }
             let suggestion =
@@ -1820,11 +1837,11 @@ fn patch_partial(
 /// each is asked about on its own (the second applies on top of the first).
 fn review_batch(config: &TurnConfig, calls: &[(&str, &Value, bool)]) -> Vec<usize> {
     use crate::policy::{Decision, Mode};
-    if config.policy.mode != Mode::Review || config.approvals.is_none() {
+    if config.mode() != Mode::Review || config.approvals.is_none() {
         return Vec::new();
     }
     let rules = config.session_rules.lock().unwrap().clone();
-    let policy = config.policy.clone().with_session_rules(&rules);
+    let policy = config.policy_now().with_session_rules(&rules);
     let mut paths = Vec::new();
     let mut batch = Vec::new();
     for (i, (name, input, settled)) in calls.iter().enumerate() {

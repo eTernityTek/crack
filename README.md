@@ -266,7 +266,8 @@ that issued it.
 Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `/agents`,
 `/skills`, `/init` (write AGENTS.md), `/reload`, `/copy`, `/rename <title>`,
 `/cd <dir>`, `/sidebar`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
-`/learn [what to keep]`, and `/<skill-name> [request]`.
+`/learn [what to keep]`, and `/<skill-name> [request]`. To change folders by mouse, click
+the directory at the foot of the sidebar or the start screen ("change…").
 
 **When the model has a question** (its `question` tool, for choices that are yours to
 make), a card shows each question with options to click. Enter sends; anything typed

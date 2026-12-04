@@ -757,6 +757,24 @@ fn load_workspace(common: &Common) -> anyhow::Result<(Workspace, Selection)> {
     Ok((workspace, selection))
 }
 
+/// `true`: a write to a closed pipe ends mage quietly, as with other CLI tools (`mage
+/// rg ... | head`). `false`: the write fails with an error instead (Rust's default),
+/// which is what anything that writes to child processes needs.
+#[cfg(unix)]
+fn set_sigpipe(default: bool) {
+    // SAFETY: changing a signal's disposition; called from main.
+    unsafe {
+        libc::signal(
+            libc::SIGPIPE,
+            if default {
+                libc::SIG_DFL
+            } else {
+                libc::SIG_IGN
+            },
+        );
+    }
+}
+
 fn main() {
     // The sandbox helper (mage runs itself to lock a command down) skips everything else.
     let raw: Vec<String> = std::env::args().collect();
@@ -786,11 +804,12 @@ fn main() {
     // Egress control comes next, while this is still the only thread: it may set the
     // proxy variables every child inherits.
     network::init();
-    // Behave like other CLI tools when output is piped into `head` and the like.
+    // Behave like other CLI tools when output is piped into `head` and the like. This
+    // is undone below for everything that talks to other processes: with it, writing
+    // to a child that has exited (a language server, git, an MCP server) kills mage
+    // outright, with nothing logged.
     #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    set_sigpipe(true);
     // Run as the built-in ripgrep when called as `rg` (the link shell commands see)
     // or as `mage rg ...`.
     let invoked_as = raw
@@ -825,6 +844,18 @@ fn main() {
         // Help or completion output was printed.
         return;
     };
+    // Only commands that print a listing and exit keep the CLI behaviour.
+    #[cfg(unix)]
+    set_sigpipe(matches!(
+        mode,
+        Mode::Models { .. }
+            | Mode::Providers { .. }
+            | Mode::Skills { .. }
+            | Mode::Sessions { .. }
+            | Mode::Export { .. }
+            | Mode::Usage { .. }
+            | Mode::Completion(_)
+    ));
     let stderr_log = match &mode {
         Mode::Run { log, .. } => log.clone(),
         _ => None,

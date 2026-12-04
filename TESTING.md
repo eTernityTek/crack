@@ -278,6 +278,26 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   config file; a value set by hand in the file shows as picked. Check: pick 25, start
   a `/goal`, and see "turn 1 of 25" above the prompt; restart and see it kept.
 
+- [ ] **Changing the working directory by mouse**: the directory at the foot of the
+  sidebar and on the start screen, with "change…", opens a folder picker; picking one
+  moves there as `/cd` does (a new session, its config, models and MCP servers).
+  Check on Linux (the XDG portal picker) and macOS: pick a folder, see the location,
+  title and sidebar update; cancel the picker and see nothing change; try it during a
+  turn and get "Wait for the turn to finish first."
+
+- [ ] **Recovering an interrupted turn doesn't hold up the window**: the repair (which
+  snapshots the project) runs in the background; the window opens at once, then tabs
+  are restored and the Recover picker opens when it's done. Check: close mage mid-turn
+  (kill it) in a big project, relaunch, see the window straight away and the picker a
+  moment later, with "reopen_tabs" on and off.
+
+- [ ] **Switching mode during a turn applies at once**: the running turn (and its
+  subagents) uses the new mode from its next tool call, sandbox included, and an
+  approval already waiting is allowed if the new mode would allow it (commits and
+  scheduled jobs still ask). Check: start a turn in normal mode, wait for an approval
+  card, type `/yolo`, and see the card go and the command run; then `/normal` and see
+  the next risky command ask again.
+
 - [ ] **YOLO mode skips the sandbox**: commands run unsandboxed in YOLO (not with a
   forced build or `require_sandbox`), so writes outside the project go through; the
   sidebar's Sandbox line says "off in YOLO mode". The e2e test covers `mage run`.

@@ -891,6 +891,42 @@ fn edits_are_formatted_with_the_projects_formatter() {
 }
 
 #[test]
+fn a_child_that_closes_its_pipe_does_not_kill_mage() {
+    let env = Env::new("closed-pipe");
+    // A hook that closes its stdin unread, given more than a pipe holds: mage's write
+    // to it fails. That must be an error mage shrugs off, not a SIGPIPE that ends it.
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        r#"
+[[hooks.PreToolUse]]
+matcher = "Write"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "exec 0<&-; sleep 1"
+"#,
+    )
+    .unwrap();
+    let content = "x".repeat(100_000);
+    let prompt = steps(json!([["write", {"path": "big.txt", "content": content}]]));
+    let output = env
+        .command(&prompt, &["--permission-mode", "auto"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "mage ended with {:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::metadata(env.project.join("big.txt"))
+            .unwrap()
+            .len(),
+        100_000
+    );
+}
+
+#[test]
 fn an_image_the_model_reads_is_in_its_next_request() {
     let env = Env::new("read-image");
     // A small PNG: 2x2 red.

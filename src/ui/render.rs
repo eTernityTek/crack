@@ -15,7 +15,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui::{ListOffset, list};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Three pulsing dots, drawn rather than typed so they show in any font.
 fn spinner(id: impl Into<gpui::ElementId>, color: Hsla) -> AnyElement {
@@ -86,10 +86,41 @@ impl MageView {
     }
 
     fn location(&self) -> String {
-        match context::git_branch(&self.ws.cwd) {
+        let mut cache = self.location_cache.borrow_mut();
+        if let Some((at, dir, text)) = cache.as_ref()
+            && *dir == self.ws.cwd
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return text.clone();
+        }
+        let text = match context::git_branch(&self.ws.cwd) {
             Some(branch) => format!("{}:{branch}", self.ws.short_cwd()),
             None => self.ws.short_cwd(),
-        }
+        };
+        *cache = Some((Instant::now(), self.ws.cwd.clone(), text.clone()));
+        text
+    }
+
+    /// The working directory (and branch), with a button that picks another folder.
+    fn render_location(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .min_w_0()
+            .cursor_pointer()
+            .text_color(theme::muted())
+            .hover(|d| d.text_color(theme::text()))
+            .child(div().min_w_0().truncate().child(self.location()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme::secondary())
+                    .child("change\u{2026}"),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.pick_working_dir(cx)))
+            .into_any_element()
     }
 
     /// The logo: the M and the MAGE wordmark. Up to 260px tall, smaller on
@@ -667,13 +698,7 @@ impl MageView {
                             .flex_row()
                             .gap(px(18.))
                             .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme::muted())
-                                    .child(self.location()),
-                            )
+                            .child(self.render_location("start-location", cx))
                             .child(div().text_color(theme::muted()).child(
                                 if cfg!(feature = "china") {
                                     concat!("v", env!("CARGO_PKG_VERSION")).to_owned()
@@ -1669,7 +1694,7 @@ impl MageView {
         }
 
         // Language servers this project uses: running, idle, failed, or one click to install.
-        let servers = crate::lsp::relevant(&crate::context::project_root(&self.ws.cwd));
+        let servers = crate::lsp::relevant(&self.ws.root);
         if !servers.is_empty() && self.ws.config.lsp.unwrap_or(true) {
             let hub = crate::lsp::Hub::for_project(&self.ws.cwd, None);
             let mut list = div()
@@ -1793,7 +1818,7 @@ impl MageView {
 
         let column = column
             .child(div().flex_1())
-            .child(div().text_color(theme::muted()).child(self.location()));
+            .child(self.render_location("sidebar-location", cx));
         // Scrolls when its sections don't fit; the handle keeps the position across refreshes.
         div()
             .id("sidebar")

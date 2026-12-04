@@ -1045,6 +1045,8 @@ fn start(
         policy,
         session_rules: config.session_rules.clone(),
         asides: Default::default(),
+        // A mode switch while the main turn runs reaches its subagents too.
+        live_mode: config.live_mode.clone(),
         approvals: config.approvals.clone(),
         approval_timeout: Some(crate::agent::APPROVAL_WAIT),
         context_window: env.registry.caps(&model_ref).context,
