@@ -261,6 +261,29 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   background on hover. Check: queue two messages during a turn, see that the "×"
   stands out without crowding the row, and click one to drop just that message.
 
+- [ ] **Long commands on the approval card**: more than 4 lines show the first 4 (each
+  cut to one row) and "… N more lines, click to show all"; a click opens the whole
+  command in a box up to 80% of the window that scrolls, and another click closes it.
+  Check: in normal mode, have the model run a long multi-line command; the Allow and
+  Deny buttons stay on screen collapsed, the open box scrolls with the wheel without
+  closing, and the next approval starts collapsed.
+
+- [ ] **Background commands in the sidebar**: each row is the id and a coloured state
+  (yellow while running, green done, red failed), with no command text; clicking a row
+  opens the whole command and the last 200 lines of output (esc or a click outside
+  closes it), and "stop" stops it without opening it. Check with a few background
+  commands, one long and multi-line, one that fails.
+
+- [ ] **Goal turn limit in Settings → Agent**: 10, 25, 50 or 100 turns, saved to the
+  config file; a value set by hand in the file shows as picked. Check: pick 25, start
+  a `/goal`, and see "turn 1 of 25" above the prompt; restart and see it kept.
+
+- [ ] **YOLO mode skips the sandbox**: commands run unsandboxed in YOLO (not with a
+  forced build or `require_sandbox`), so writes outside the project go through; the
+  sidebar's Sandbox line says "off in YOLO mode". The e2e test covers `mage run`.
+  Check in the window: in YOLO, have the model write a file outside the project, then
+  switch back to normal and see the sandbox on again.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release

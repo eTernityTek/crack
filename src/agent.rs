@@ -186,6 +186,9 @@ pub async fn run_turn(
     mut cancel: watch::Receiver<bool>,
 ) -> Vec<Message> {
     let started = Instant::now();
+    // YOLO mode runs commands outside the sandbox (subagents inherit this).
+    let mut tools = tools;
+    tools.sandbox = tools.sandbox.map(|s| s.for_mode(config.policy.mode));
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
     crate::learn::begin_turn(&tools.session_id);

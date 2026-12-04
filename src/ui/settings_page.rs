@@ -246,6 +246,13 @@ impl MageView {
                 help: "Your messages without a memory saved before the model looks for one. More means rarer reviews.",
                 control: Control::Choices(choices("learning_memory_turns")),
             },
+            Row {
+                key: "goal_max_turns",
+                section: "Agent",
+                title: "Goal turn limit",
+                help: "Turns /goal works before it stops and hands back to you, done or not. Any number can be set as goal_max_turns in the config file.",
+                control: Control::Choices(choices("goal_max_turns")),
+            },
         ]);
         if cfg!(feature = "cloud") {
             rows.extend([

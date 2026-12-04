@@ -310,6 +310,8 @@ pub struct MageView {
     pub(super) approvals: HashMap<u64, agent::ApprovalRequest>,
     /// For a file change waiting on approval: its hunks and which are ticked.
     pub(super) review_hunks: HashMap<u64, ReviewHunks>,
+    /// Tabs whose approval card shows the whole command (clicked open), not its first lines.
+    pub(super) approval_expanded: std::collections::HashSet<u64>,
     /// The model's questions waiting in a tab: the options picked for each.
     pub(super) question_picks: HashMap<u64, Vec<Vec<usize>>>,
     /// Goals being worked toward, by tab.
@@ -446,6 +448,7 @@ impl MageView {
             session_rules: Arc::default(),
             approvals: HashMap::new(),
             review_hunks: HashMap::new(),
+            approval_expanded: Default::default(),
             question_picks: HashMap::new(),
             goals: HashMap::new(),
             stash: Vec::new(),
@@ -1886,7 +1889,7 @@ impl MageView {
                     self.show_toast("Wait for the reply to finish first.", true, cx);
                     return;
                 }
-                let mut goal = crate::goal::Goal::new(objective);
+                let mut goal = crate::goal::Goal::new(objective, self.ws.config.goal_max_turns);
                 goal.turns = 1;
                 let prompt = goal.first_prompt();
                 self.goals.insert(tab, goal);
@@ -2082,6 +2085,25 @@ impl MageView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.show_toast("Copied the selected text", false, cx);
         true
+    }
+
+    /// Opens a background command from the sidebar: the whole command and the end of
+    /// its output, in the scrolling overlay (esc or a click outside closes it).
+    pub(super) fn show_background_shell(
+        &mut self,
+        shell: &crate::background::Shell,
+        state: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_view = Some(super::undo::DiffView {
+            title: format!("{} \u{b7} {state}", shell.id),
+            lines: background_shell_lines(
+                &shell.command,
+                &std::fs::read(&shell.log).unwrap_or_default(),
+            ),
+            scroll: ScrollHandle::new(),
+        });
+        cx.notify();
     }
 
     /// Takes a queued message back out.
@@ -3569,6 +3591,7 @@ impl MageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.approval_expanded.remove(&self.tab_id);
         let Some(request) = self.approvals.remove(&self.tab_id) else {
             return;
         };
@@ -4076,6 +4099,45 @@ impl MageView {
             let id = s.id.clone();
             self.open_session(&id, window, cx);
         }
+    }
+}
+
+/// What the background command overlay shows: the command, then the last lines of its
+/// log. Everything is indented so the overlay doesn't color lines starting with `+` or
+/// `-` as a diff.
+fn background_shell_lines(command: &str, log: &[u8]) -> Vec<gpui::SharedString> {
+    const TAIL: usize = 200;
+    let mut lines: Vec<gpui::SharedString> = vec!["Command".into()];
+    lines.extend(command.lines().map(|l| format!("  {l}").into()));
+    lines.push("".into());
+    let log = String::from_utf8_lossy(log);
+    let output: Vec<&str> = log.lines().collect();
+    if output.is_empty() {
+        lines.push("No output yet".into());
+    } else {
+        let skipped = output.len().saturating_sub(TAIL);
+        lines.push(if skipped > 0 {
+            format!("Output (last {TAIL} of {} lines)", output.len()).into()
+        } else {
+            "Output".into()
+        });
+        lines.extend(output[skipped..].iter().map(|l| format!("  {l}").into()));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod background_tests {
+    #[test]
+    fn the_overlay_shows_the_command_and_the_end_of_the_output() {
+        let log: String = (1..=250).map(|i| format!("-line {i}\n")).collect();
+        let lines = super::background_shell_lines("set -e\necho hi", log.as_bytes());
+        assert_eq!(lines[..3], ["Command", "  set -e", "  echo hi"]);
+        assert_eq!(lines[4], "Output (last 200 of 250 lines)");
+        assert_eq!(lines[5], "  -line 51");
+        assert_eq!(lines.last().unwrap(), "  -line 250");
+        let empty = super::background_shell_lines("true", b"");
+        assert_eq!(empty.last().unwrap(), "No output yet");
     }
 }
 

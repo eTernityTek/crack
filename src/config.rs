@@ -82,6 +82,8 @@ pub struct Config {
     pub learning_memory_turns: Option<u32>,
     /// Review for skills after this many model requests without a skill written (default 10).
     pub learning_skill_steps: Option<u32>,
+    /// Turns a goal (`/goal`, `--goal`) may take before it stops (default 10).
+    pub goal_max_turns: Option<u32>,
     /// Archive skills mage created when unused for this many days; 0 keeps them (default 30).
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
@@ -398,6 +400,9 @@ impl Config {
         }
         if layer.learning_skill_steps.is_some() {
             self.learning_skill_steps = layer.learning_skill_steps;
+        }
+        if layer.goal_max_turns.is_some() {
+            self.goal_max_turns = layer.goal_max_turns;
         }
         if layer.skill_archive_days.is_some() {
             self.skill_archive_days = layer.skill_archive_days;

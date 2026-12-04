@@ -340,7 +340,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         .usage("Output format")
                         .default_str("text"),
                     Flag::int("max-steps").usage("Stop after this many model requests"),
-                    Flag::string("goal").usage("Keep working until this objective is met: a judge checks after each turn (up to 10 turns)"),
+                    Flag::string("goal").usage("Keep working until this objective is met: a judge checks after each turn (up to goal_max_turns, default 10)"),
                     Flag::bool("learn").usage("Before exiting, review the run for memories and skills worth keeping (as the window does)"),
                     Flag::string("image").usage("Attach image files to the prompt (comma-separated: a.png,b.jpg)"),
                     Flag::string("title").usage("Title the session (instead of the start of the prompt)"),
@@ -909,7 +909,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             // With --goal, the goal is the prompt when there's no other.
             let prompt = match &goal {
                 Some(objective) if prompt.trim().is_empty() => {
-                    crate::goal::Goal::new(objective).first_prompt()
+                    crate::goal::Goal::new(objective, None).first_prompt()
                 }
                 _ => prompt,
             };

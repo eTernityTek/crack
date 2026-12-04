@@ -40,6 +40,14 @@ release's description, so write it before tagging.
   screen drops the logo in a short window and scrolls what is above the prompt, so the
   prompt always stays on screen.
 
+### Opening the database from several processes at once
+
+- **`mage batch` and other processes started together no longer lose their session.**
+  Processes that opened a new or older database at the same moment could fail with
+  "table message_text already exists", "duplicate column name" or "database is locked",
+  and the one that failed fell back to an in-memory database. Opening it now takes the
+  write lock before reading the schema version, so the others wait their turn.
+
 ## v0.3.0
 
 ### Kanban, built in

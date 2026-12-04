@@ -1005,6 +1005,22 @@ impl Sandbox {
         }
     }
 
+    /// The sandbox for a turn in `mode`. YOLO mode asks about nothing, but a write the
+    /// sandbox stops ends the turn to ask the user, so YOLO runs commands outside it,
+    /// unless this build or the organisation requires it.
+    pub fn for_mode(self, mode: Mode) -> Sandbox {
+        #[cfg(feature = "yolo")]
+        if mode == Mode::Yolo && !self.forced && !crate::org::get().require_sandbox {
+            return Sandbox {
+                wanted: false,
+                ..self
+            };
+        }
+        #[cfg(not(feature = "yolo"))]
+        let _ = mode;
+        self
+    }
+
     /// Commands actually run in the sandbox.
     pub fn active(&self) -> bool {
         self.wanted && self.available
@@ -1371,5 +1387,20 @@ mod tests {
             p.check("read", &json!({"path": ".env"})),
             Decision::Deny(_)
         ));
+    }
+
+    #[cfg(feature = "yolo")]
+    #[test]
+    fn yolo_runs_commands_outside_the_sandbox_unless_forced() {
+        let sandbox = |forced| Sandbox {
+            wanted: true,
+            available: true,
+            forced,
+            network: true,
+            writable: Vec::new(),
+        };
+        assert!(!sandbox(false).for_mode(Mode::Yolo).active());
+        assert!(sandbox(true).for_mode(Mode::Yolo).active());
+        assert!(sandbox(false).for_mode(Mode::Normal).active());
     }
 }

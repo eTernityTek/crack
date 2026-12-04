@@ -198,7 +198,10 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         let ceiling =
             std::time::Duration::from_secs(workspace.config.background_wait_secs.unwrap_or(600));
         let team = crate::delegate::main_team(&session.id);
-        let goal = options.goal.clone().map(|g| crate::goal::Goal::new(&g));
+        let goal = options
+            .goal
+            .clone()
+            .map(|g| crate::goal::Goal::new(&g, workspace.config.goal_max_turns));
         let goal_session = session.id.clone();
         let task = tokio::spawn(async move {
             let mut history = agent::run_turn(

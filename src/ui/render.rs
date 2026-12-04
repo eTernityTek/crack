@@ -258,7 +258,7 @@ impl MageView {
 
         let mut column = div().flex().flex_col().w_full();
 
-        if let Some(card) = self.render_approval(cx) {
+        if let Some(card) = self.render_approval(window, cx) {
             column = column.child(card);
         } else if let Some(status) = self.render_status_line() {
             column = column.child(status);
@@ -1475,7 +1475,8 @@ impl MageView {
         column = column.child(instructions);
 
         // Safety: the permission mode and the sandbox.
-        let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
+        let configured = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
+        let sandbox = configured.clone().for_mode(self.selection.mode);
         let (sandbox_text, sandbox_color) = match (sandbox.wanted, sandbox.available) {
             (true, true) => (
                 format!(
@@ -1497,6 +1498,7 @@ impl MageView {
                 format!("{}: commands ask", sandbox.missing()),
                 theme::warning(),
             ),
+            (false, _) if configured.wanted => ("off in YOLO mode".to_owned(), theme::warning()),
             (false, _) => ("off".to_owned(), theme::warning()),
         };
         let mode_color = match self.selection.mode {
@@ -1610,13 +1612,14 @@ impl MageView {
                 .child(section("Background"));
             for (i, shell) in shells.into_iter().take(8).enumerate() {
                 let running = shell.status == crate::background::Status::Running;
+                // Yellow while running, green when done, red when it failed.
                 let (state, color) = match shell.status {
                     crate::background::Status::Running => (
                         format!("{}s", shell.started.elapsed().as_secs()),
-                        theme::success(),
+                        theme::warning(),
                     ),
                     crate::background::Status::Exited(Some(0)) => {
-                        ("done".to_owned(), theme::text_soft())
+                        ("done".to_owned(), theme::success())
                     }
                     crate::background::Status::Exited(Some(code)) => {
                         (format!("exit {code}"), theme::error())
@@ -1626,19 +1629,21 @@ impl MageView {
                     }
                     crate::background::Status::Killed => ("stopped".to_owned(), theme::text_soft()),
                 };
+                // Commands can run to many lines, so the row leaves them out; a click
+                // shows the whole command and the end of its output.
+                let opened = shell.clone();
                 let mut row = div()
+                    .id(("bg-row", i))
                     .flex()
                     .flex_row()
                     .gap(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::raised_high()))
                     .child(div().text_color(theme::text_soft()).child(shell.id.clone()))
-                    .child(div().text_color(color).child(state))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(shell.command.clone()),
-                    );
+                    .child(div().flex_1().text_color(color).child(state.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_background_shell(&opened, &state, cx)
+                    }));
                 if running {
                     let id = shell.id.clone();
                     let session = self.session.id.clone();
@@ -1650,6 +1655,8 @@ impl MageView {
                             .hover(|d| d.text_color(theme::text()))
                             .child("stop")
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                // Stopping it doesn't also open it.
+                                cx.stop_propagation();
                                 let _ = crate::background::kill(&id, &session);
                                 this.show_toast(format!("Stopped {id}."), false, cx);
                                 cx.notify();
@@ -2474,7 +2481,7 @@ impl MageView {
             .into_any_element()
     }
 
-    fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_approval(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let request = self.approvals.get(&self.tab_id)?;
         if request.tool == "question" {
             return Some(self.render_question(request, cx));
@@ -2483,10 +2490,10 @@ impl MageView {
         let (heading, preview): (&str, Vec<(String, Hsla)>) = match request.tool.as_str() {
             "bash" => (
                 "Run this command?",
-                vec![(
-                    format!("$ {}", input["command"].as_str().unwrap_or_default()),
-                    theme::text(),
-                )],
+                format!("$ {}", input["command"].as_str().unwrap_or_default())
+                    .lines()
+                    .map(|line| (line.to_owned(), theme::text()))
+                    .collect(),
             ),
             "edit" => {
                 let mut lines = vec![(
@@ -2574,8 +2581,64 @@ impl MageView {
             .px(px(12.))
             .py(px(8.))
             .text_size(theme::SMALL_SIZE);
-        for (line, color) in preview {
-            code = code.child(div().text_color(color).child(line));
+        // A long preview shows its first lines, so the buttons stay on screen; a click
+        // opens the rest in a scrolling box (up to 80% of the window) and closes it again.
+        const SHOWN: usize = 4;
+        let long = preview.len() > SHOWN;
+        let expanded = long && self.approval_expanded.contains(&self.tab_id);
+        let hidden = preview.len().saturating_sub(SHOWN);
+        let mut lines = div().flex().flex_col();
+        for (line, color) in
+            preview
+                .into_iter()
+                .take(if expanded || !long { usize::MAX } else { SHOWN })
+        {
+            let row = div().text_color(color).child(line);
+            lines = lines.child(if long && !expanded {
+                row.truncate()
+            } else {
+                row
+            });
+        }
+        if long {
+            let tab = self.tab_id;
+            let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+                if !this.approval_expanded.remove(&tab) {
+                    this.approval_expanded.insert(tab);
+                }
+                cx.notify();
+            };
+            code = code
+                .child(
+                    div()
+                        .id("approval-preview")
+                        .cursor_pointer()
+                        .when(expanded, |d| {
+                            d.max_h(window.viewport_size().height * 0.8)
+                                .overflow_y_scroll()
+                        })
+                        .child(lines)
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx))),
+                )
+                .child(
+                    div()
+                        .id("approval-preview-toggle")
+                        .pt(px(4.))
+                        .cursor_pointer()
+                        .text_color(theme::muted())
+                        .hover(|d| d.text_color(theme::text()))
+                        .child(if expanded {
+                            "Click to show less".to_owned()
+                        } else {
+                            format!(
+                                "\u{2026} {hidden} more line{}, click to show all",
+                                if hidden == 1 { "" } else { "s" }
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx))),
+                );
+        } else {
+            code = code.child(lines);
         }
         // A file change: each hunk with a tick box, so parts can be kept or rejected.
         let review = self.review_hunks.get(&self.tab_id).cloned();

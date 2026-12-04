@@ -251,6 +251,22 @@ impl MageView {
                     .map(|n| choice(&n.to_string(), &format!("{n} {unit}"), *n == now))
                     .collect()
             }
+            Some("goal_max_turns") => {
+                let now = self
+                    .ws
+                    .config
+                    .goal_max_turns
+                    .unwrap_or(crate::goal::DEFAULT_MAX_TURNS);
+                let mut list: Vec<_> = [10, 25, 50, 100]
+                    .iter()
+                    .map(|n| choice(&n.to_string(), &format!("{n} turns"), *n == now))
+                    .collect();
+                // A number set in the config file shows as picked too.
+                if ![10, 25, 50, 100].contains(&now) {
+                    list.push(choice(&now.to_string(), &format!("{now} turns"), true));
+                }
+                list
+            }
             Some("mode") => {
                 let mode = self.selection.mode;
                 #[allow(unused_mut)]
@@ -393,10 +409,12 @@ impl MageView {
                     self.set_effort(effort, cx);
                 }
             }
-            "learning_skill_steps" | "learning_memory_turns" => {
+            "learning_skill_steps" | "learning_memory_turns" | "goal_max_turns" => {
                 if let Ok(n) = value.parse::<u32>() {
                     if key == "learning_skill_steps" {
                         self.ws.config.learning_skill_steps = Some(n);
+                    } else if key == "goal_max_turns" {
+                        self.ws.config.goal_max_turns = Some(n);
                     } else {
                         self.ws.config.learning_memory_turns = Some(n);
                     }

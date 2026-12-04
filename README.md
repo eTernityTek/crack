@@ -954,7 +954,7 @@ what goes wrong and how to fix it.
 **`/goal <objective>`** keeps MAGE working until the objective is met. After each turn
 a judge (the provider's small model, as for titles) reads the goal and the turn: if it's
 done, the goal ends; if not, its instruction starts the next turn; if only you can
-unblock it, the goal pauses. It stops after 10 turns, and an interrupt pauses it. The
+unblock it, the goal pauses. It stops after 10 turns (`goal_max_turns`, also in Settings), and an interrupt pauses it. The
 goal shows above the prompt; `/goal pause`, `/goal resume`, `/goal clear`. Headless:
 `mage run --goal "<objective>"`.
 

@@ -20,11 +20,12 @@ pub struct Goal {
 }
 
 impl Goal {
-    pub fn new(objective: &str) -> Goal {
+    /// `max_turns`: the `goal_max_turns` setting (`None`: the default, 10).
+    pub fn new(objective: &str, max_turns: Option<u32>) -> Goal {
         Goal {
             objective: objective.trim().to_owned(),
             turns: 0,
-            max_turns: DEFAULT_MAX_TURNS,
+            max_turns: max_turns.unwrap_or(DEFAULT_MAX_TURNS).max(1),
             paused: false,
         }
     }

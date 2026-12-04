@@ -155,6 +155,29 @@ fn output_of<'a>(results: &'a [(String, String)], title: &str) -> &'a str {
 }
 
 #[test]
+fn yolo_mode_writes_outside_the_project_without_the_sandbox_stopping_it() {
+    let env = Env::new("yolo-outside");
+    // Under target/, outside the project and outside /tmp (which the sandbox lets
+    // commands write to).
+    let outside = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("yolo-outside-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&outside);
+    let command = format!("echo written > {}", outside.display());
+    // The sandbox is asked for, but YOLO mode (`run` uses auto) runs commands outside it.
+    let events = env.run(
+        &steps(json!([["bash", {"command": command}]])),
+        &["--sandbox", "on"],
+    );
+    let results = results(&events);
+    assert!(
+        !output_of(&results, "echo written").contains("Blocked by the sandbox"),
+        "{results:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "written\n");
+    let _ = std::fs::remove_file(&outside);
+}
+
+#[test]
 fn runs_tools_and_answers() {
     let env = Env::new("basic");
     let events = env.run(
