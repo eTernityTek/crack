@@ -6,13 +6,22 @@
 //! private index followed by `git write-tree`: it respects `.gitignore`, deduplicates
 //! content, and after the first one only re-reads files whose size or time changed.
 //!
+//! Some folders are never snapshotted: the home folder, anything above it, and the
+//! private folders where keys and app data live. Files that look like secrets are left
+//! out of every snapshot. Taking a snapshot can be interrupted, and gives up rather
+//! than copy a huge amount of data or run without end.
+//!
 //! A turn's checkpoint holds the tree from before its first change and the tree from
 //! when it ended. Restoring checks every file against the tree mage last left it in,
 //! and refuses files someone changed since, rather than overwrite their work.
 
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Mutex;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +63,93 @@ pub struct Restored {
 
 static GIT_LOCK: Mutex<()> = Mutex::new(());
 
+/// The longest one snapshot may take.
+const TIME_LIMIT: Duration = Duration::from_secs(120);
+/// The most new or changed data one snapshot may copy.
+const SIZE_LIMIT: u64 = 2 << 30;
+const POLL: Duration = Duration::from_millis(20);
+
+/// Folders under home that hold keys or app data, so are never a snapshot's project.
+const PRIVATE_DIRS: [&str; 8] = [
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".config/gcloud",
+    ".password-store",
+];
+
+/// Whether `project` is too broad or too private to copy: home, a folder holding it,
+/// the top of the config or data folders, or somewhere keys are kept.
+fn is_private_project(project: &Path, home: &Path) -> bool {
+    home.starts_with(project)
+        || [".config", ".local", ".local/share"]
+            .iter()
+            .any(|d| project == home.join(d))
+        || PRIVATE_DIRS
+            .iter()
+            .any(|d| project.starts_with(home.join(d)))
+}
+
+/// Whether a file (relative to the project) looks like a secret, so stays out.
+fn is_sensitive(project: &Path, relative: &str) -> bool {
+    let path = Path::new(relative);
+    let private_part = path.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy();
+        part == ".key" || PRIVATE_DIRS.contains(&part.as_ref())
+    });
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    private_part
+        || crate::policy::is_secret_path(&project.join(path))
+        || matches!(
+            name.as_str(),
+            "id_ecdsa" | "id_dsa" | ".git-credentials" | "credentials.json" | ".credentials.json"
+        )
+        || [".p12", ".pfx", ".jks", ".keystore", ".kdbx"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// The NUL-separated names in git's output.
+fn names(output: &[u8]) -> impl Iterator<Item = &str> {
+    output
+        .split(|b| *b == 0)
+        .filter_map(|n| std::str::from_utf8(n).ok())
+        .filter(|n| !n.is_empty())
+}
+
+fn nul_list<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    let mut list = Vec::new();
+    for path in paths {
+        list.extend_from_slice(path.as_bytes());
+        list.push(0);
+    }
+    list
+}
+
+/// Asks git to stop (so it can tidy up after itself), then makes sure it has.
+fn stop_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: signals our own child, which hasn't been waited for yet.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(2) {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Snapshots {
     /// The snapshot store for `project`, created on first use. `None` without git.
     pub fn open(project: &Path, session: &str) -> Option<Snapshots> {
@@ -67,6 +163,11 @@ impl Snapshots {
     pub fn open_in(root: &Path, project: &Path, session: &str) -> Option<Snapshots> {
         crate::policy::which("git")?;
         let project = project.canonicalize().ok()?;
+        if let Some(home) = dirs::home_dir()
+            && is_private_project(&project, &home.canonicalize().unwrap_or(home))
+        {
+            return None;
+        }
         let key = {
             use sha2::Digest;
             hex::encode(&sha2::Sha256::digest(project.display().to_string().as_bytes())[..8])
@@ -146,9 +247,161 @@ impl Snapshots {
 
     /// Records the project's files and returns the tree id.
     pub fn snapshot(&self) -> anyhow::Result<String> {
-        let _guard = GIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        self.git(&["add", "--all", "--ignore-errors", "--", "."])?;
-        Ok(self.git(&["write-tree"])?.trim().to_owned())
+        self.snapshot_unless(&AtomicBool::new(false))
+    }
+
+    /// Like [`Snapshots::snapshot`], but gives up as soon as `stop` is set.
+    pub fn snapshot_unless(&self, stop: &AtomicBool) -> anyhow::Result<String> {
+        self.snapshot_within(stop, TIME_LIMIT, SIZE_LIMIT)
+    }
+
+    fn snapshot_within(
+        &self,
+        stop: &AtomicBool,
+        time: Duration,
+        size: u64,
+    ) -> anyhow::Result<String> {
+        let started = Instant::now();
+        let check = || -> anyhow::Result<()> {
+            if stop.load(Ordering::SeqCst) {
+                anyhow::bail!("interrupted");
+            }
+            if started.elapsed() >= time {
+                anyhow::bail!(
+                    "gave up after {} seconds: the project is too big to snapshot",
+                    time.as_secs()
+                );
+            }
+            Ok(())
+        };
+        let _guard = loop {
+            check()?;
+            match GIT_LOCK.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(POLL),
+            }
+        };
+        // Secrets an earlier version recorded are dropped from the index.
+        let tracked = self.git_unless(&["ls-files", "-z"], Vec::new(), &check)?;
+        let secrets = nul_list(names(&tracked).filter(|p| is_sensitive(&self.work_tree, p)));
+        if !secrets.is_empty() {
+            self.git_unless(
+                &["update-index", "--force-remove", "-z", "--stdin"],
+                secrets,
+                &check,
+            )?;
+        }
+        // List what changed first, so secrets are never read into the store.
+        let listing = self.git_unless(
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--modified",
+                "--exclude-standard",
+            ],
+            Vec::new(),
+            &check,
+        )?;
+        let mut paths = BTreeSet::new();
+        let mut bytes = 0u64;
+        for path in names(&listing) {
+            check()?;
+            // A name ending in `/` is a repository inside the project: not ours to copy.
+            if path.ends_with('/') || is_sensitive(&self.work_tree, path) {
+                continue;
+            }
+            let file = self.work_tree.join(path);
+            if let Ok(meta) = std::fs::symlink_metadata(&file)
+                && meta.is_file()
+            {
+                // Leave out what can't be read rather than fail the whole snapshot.
+                if std::fs::File::open(&file).is_err() {
+                    continue;
+                }
+                if paths.insert(path) {
+                    bytes = bytes.saturating_add(meta.len());
+                }
+                if bytes > size {
+                    anyhow::bail!(
+                        "more than {} MB of files to copy: the project is too big to snapshot",
+                        size >> 20
+                    );
+                }
+            } else {
+                paths.insert(path);
+            }
+        }
+        if !paths.is_empty() {
+            self.git_unless(
+                &[
+                    "update-index",
+                    "--add",
+                    "--remove",
+                    "--replace",
+                    "-z",
+                    "--stdin",
+                ],
+                nul_list(paths),
+                &check,
+            )?;
+        }
+        let tree = self.git_unless(&["write-tree"], Vec::new(), &check)?;
+        Ok(String::from_utf8_lossy(&tree).trim().to_owned())
+    }
+
+    /// Runs git with `input` on its stdin, killing it as soon as `check` fails.
+    fn git_unless(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        check: &dyn Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Vec<u8>> {
+        check()?;
+        let mut child = self
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let drain = |mut pipe: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut out = Vec::new();
+                let _ = pipe.read_to_end(&mut out);
+                out
+            })
+        };
+        let stdout = drain(Box::new(child.stdout.take().expect("stdout is piped")));
+        let stderr = drain(Box::new(child.stderr.take().expect("stderr is piped")));
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if let Err(error) = check() {
+                stop_child(&mut child);
+                // The index is private to mage, and its only writer has just stopped.
+                let mut lock = self.index.clone().into_os_string();
+                lock.push(".lock");
+                let _ = std::fs::remove_file(lock);
+                return Err(error);
+            }
+            std::thread::sleep(POLL);
+        };
+        let _ = writer.join();
+        let out = stdout.join().unwrap_or_default();
+        let err = stderr.join().unwrap_or_default();
+        if !status.success() {
+            anyhow::bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&err).trim()
+            );
+        }
+        Ok(out)
     }
 
     /// Files that differ between two trees: `(status, path)`.
@@ -165,7 +418,9 @@ impl Snapshots {
         let mut fields = out.split('\0').filter(|s| !s.is_empty());
         let mut files = Vec::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-            files.push((status.chars().next().unwrap_or('M'), path.to_owned()));
+            if !is_sensitive(&self.work_tree, path) {
+                files.push((status.chars().next().unwrap_or('M'), path.to_owned()));
+            }
         }
         Ok(files)
     }
@@ -181,7 +436,15 @@ impl Snapshots {
             to,
             "--",
         ];
-        args.extend(paths.iter().map(String::as_str));
+        let shown = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !is_sensitive(&self.work_tree, p));
+        args.extend(shown);
+        // With every path filtered out, git would diff everything instead.
+        if !paths.is_empty() && args.last() == Some(&"--") {
+            return Ok(String::new());
+        }
         self.git(&args)
     }
 
@@ -201,7 +464,8 @@ impl Snapshots {
             .collect();
         let mut restored = Restored::default();
         for path in paths {
-            if path.starts_with(".git/") || path == ".git" {
+            // A secret an old snapshot holds is left as it is now.
+            if path.starts_with(".git/") || path == ".git" || is_sensitive(&self.work_tree, path) {
                 continue;
             }
             if drifted.contains(path) {
@@ -285,14 +549,17 @@ pub struct Tracker {
     before: Mutex<Option<String>>,
     /// Where to note the starting snapshot, so a crash mid-turn can still be undone.
     record_as: Option<String>,
+    /// Set when the turn is interrupted, to stop a starting snapshot.
+    stop: Arc<AtomicBool>,
+    /// A snapshot failed this turn, so later tool calls don't wait for another try.
+    failed: AtomicBool,
 }
 
 impl Tracker {
     pub fn new(snapshots: Option<Snapshots>) -> Tracker {
         Tracker {
             snapshots,
-            before: Mutex::new(None),
-            record_as: None,
+            ..Default::default()
         }
     }
 
@@ -302,34 +569,57 @@ impl Tracker {
         self
     }
 
+    /// A new turn begins: forget an earlier interrupt or failure.
+    pub fn begin_turn(&self) {
+        self.stop.store(false, Ordering::SeqCst);
+        self.failed.store(false, Ordering::SeqCst);
+    }
+
+    /// Stops a starting snapshot that is still being taken.
+    pub fn interrupt(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
     /// Call before a tool may change files.
     pub fn before_change(&self) {
         let Some(snapshots) = &self.snapshots else {
             return;
         };
         let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
-        if before.is_none() {
-            match snapshots.snapshot() {
+        if before.is_none() && !self.failed.load(Ordering::SeqCst) {
+            match snapshots.snapshot_unless(&self.stop) {
                 Ok(tree) => {
                     if let Some(key) = &self.record_as {
                         crate::store::get().set_kv(key, tree.clone());
                     }
                     *before = Some(tree);
                 }
-                Err(error) => eprintln!("mage: couldn't snapshot files for undo: {error:#}"),
+                Err(error) => {
+                    self.failed.store(true, Ordering::SeqCst);
+                    eprintln!("mage: couldn't snapshot files for undo: {error:#}");
+                }
             }
         }
     }
 
+    #[cfg(test)]
+    fn finish(&self) -> Option<TurnChanges> {
+        self.finish_unless(&AtomicBool::new(false))
+    }
+
     /// Ends the turn: `(before, after, files)` if anything was snapshotted and changed.
-    pub fn finish(&self) -> Option<TurnChanges> {
+    /// Gives up as soon as `stop` is set.
+    pub fn finish_unless(&self, stop: &AtomicBool) -> Option<TurnChanges> {
         let snapshots = self.snapshots.as_ref()?;
         let before = self
             .before
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()?;
-        let after = snapshots.snapshot().ok()?;
+        let after = snapshots
+            .snapshot_unless(stop)
+            .map_err(|error| eprintln!("mage: couldn't snapshot files for undo: {error:#}"))
+            .ok()?;
         let files = snapshots.changes(&before, &after).ok()?;
         (!files.is_empty()).then_some((before, after, files))
     }
@@ -444,6 +734,68 @@ mod tests {
         assert!(tracker.finish().is_none());
         tracker.before_change();
         assert!(tracker.finish().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn home_and_private_folders_are_never_snapshotted() {
+        let home = dirs::home_dir().unwrap();
+        let store = std::env::temp_dir().join(format!("mage-cp-{}", uuid::Uuid::new_v4()));
+        assert!(Snapshots::open_in(&store, &home, "s1").is_none());
+        assert!(Snapshots::open_in(&store, Path::new("/"), "s1").is_none());
+        assert!(!store.exists());
+        let home = Path::new("/home/someone");
+        for private in ["", ".ssh", ".config", ".local/share", ".aws/cli"] {
+            assert!(is_private_project(&home.join(private), home), "{private}");
+        }
+        assert!(is_private_project(Path::new("/home"), home));
+        assert!(!is_private_project(&home.join("code/app"), home));
+        assert!(!is_private_project(Path::new("/data/work/app"), home));
+    }
+
+    #[test]
+    fn secrets_stay_out_even_when_unignored_or_already_recorded() {
+        let (root, s) = setup();
+        let secrets = [".env", "deploy.key", "sub/.ssh/config", "credentials.json"];
+        std::fs::create_dir_all(s.work_tree.join("sub/.ssh")).unwrap();
+        for path in secrets {
+            std::fs::write(s.work_tree.join(path), "hunter2\n").unwrap();
+        }
+        std::fs::write(s.work_tree.join(".env.example"), "KEY=\n").unwrap();
+        std::fs::write(s.work_tree.join(".gitignore"), "target/\n!*.key\n").unwrap();
+        // As an older version would have: the secret is already in the index.
+        s.git(&["add", "-f", "--", ".env"]).unwrap();
+        let tree = s.snapshot().unwrap();
+        let listed = s.git(&["ls-tree", "-r", "--name-only", &tree]).unwrap();
+        for path in secrets {
+            assert!(!listed.lines().any(|l| l == path), "{path} was recorded");
+        }
+        assert!(listed.lines().any(|l| l == ".env.example"));
+        assert!(listed.lines().any(|l| l == "src/main.rs"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshots_can_be_interrupted_and_have_limits() {
+        let (root, s) = setup();
+        let go = AtomicBool::new(false);
+        let stop = AtomicBool::new(true);
+        let error = s.snapshot_unless(&stop).unwrap_err();
+        assert_eq!(error.to_string(), "interrupted");
+        assert!(s.snapshot_within(&go, Duration::ZERO, SIZE_LIMIT).is_err());
+        let error = s.snapshot_within(&go, TIME_LIMIT, 4).unwrap_err();
+        assert!(error.to_string().contains("too big"), "{error}");
+        // A git left waiting on its input is killed when the turn is interrupted.
+        let asked = Instant::now();
+        let check = || -> anyhow::Result<()> {
+            anyhow::ensure!(asked.elapsed() < Duration::from_millis(100), "interrupted");
+            Ok(())
+        };
+        let slow = ["-c", "alias.wait=!exec sleep 30", "wait"];
+        assert!(s.git_unless(&slow, Vec::new(), &check).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        // None of that gets in the way of the next snapshot.
+        s.snapshot().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

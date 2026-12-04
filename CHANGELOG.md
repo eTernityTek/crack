@@ -5,6 +5,13 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Safer file snapshots
+
+- The home folder, folders above it and private folders are no longer snapshotted, and
+  files that look like secrets are never copied into a snapshot.
+- Interrupting a turn now stops a snapshot in progress, including the one taken after
+  the reply. Snapshots give up after two minutes or at more than 2 GB of new files.
+
 ### crack is now MAGE (Matrix AGEnt)
 
 - **New name, new logo.** The binary is `mage`, the app is MAGE, and the icons are the

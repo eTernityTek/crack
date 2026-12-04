@@ -6,6 +6,8 @@ use crate::providers::{
 };
 use crate::tools::{self, Agent, ToolContext, ToolMeta};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
@@ -187,10 +189,11 @@ pub async fn run_turn(
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
     crate::learn::begin_turn(&tools.session_id);
+    tools.checkpoint.begin_turn();
     // A new session gets a proper name while the first turn runs.
     crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
     let mut failed = false;
-    let interrupted = tokio::select! {
+    let mut interrupted = tokio::select! {
         result = turn_loop(&config, &mut history, &tools, &events) => {
             if let Err(error) = result {
                 failed = true;
@@ -210,6 +213,9 @@ pub async fn run_turn(
         } => true,
     };
     if interrupted {
+        tools.checkpoint.interrupt();
+        // Only a new interrupt should stop the closing snapshot.
+        cancel.borrow_and_update();
         // A tool_use without a tool_result makes the next request invalid.
         if let Some(last) = history.last()
             && last.role == Role::Assistant
@@ -236,9 +242,22 @@ pub async fn run_turn(
     }
     // Even an interrupted turn records what it changed, so it can be undone.
     let tracker = tools.checkpoint.clone();
-    if let Ok(Some((before, after, files))) =
-        tokio::task::spawn_blocking(move || tracker.finish()).await
-    {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let mut closing = tokio::task::spawn_blocking(move || tracker.finish_unless(&flag));
+    let changes = tokio::select! {
+        changes = &mut closing => changes,
+        _ = async {
+            if cancel.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            interrupted = true;
+            stop.store(true, Ordering::SeqCst);
+            closing.await
+        }
+    };
+    if let Ok(Some((before, after, files))) = changes {
         let _ = events.send(AgentEvent::Checkpoint {
             before,
             after,

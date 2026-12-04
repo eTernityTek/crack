@@ -918,7 +918,13 @@ once, and never touch your `.git`.
 
 Restoring never overwrites your own work. If you changed a file after MAGE did,
 MAGE leaves it alone and shows you the diff. Snapshots need `git` on PATH; set
-`checkpoints = false` to turn them off. `mage run --format json` reports a
+`checkpoints = false` to turn them off.
+
+The home folder, any folder above it and private folders such as `~/.ssh` or
+`~/.config` are never snapshotted, so there is no undo there. Files that look like
+secrets (`.env`, keys, certificates, credential files) are left out everywhere. A
+snapshot stops when you interrupt the turn, and gives up after two minutes or at more
+than 2 GB of new files. `mage run --format json` reports a
 `files_changed` event per turn.
 
 ## Git
