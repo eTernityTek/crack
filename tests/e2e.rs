@@ -1774,3 +1774,42 @@ fn an_outside_memory_service_gets_memories_and_adds_to_the_reminder() {
     assert!(seen.iter().any(|p| p == "/v3/memories/search/"), "{seen:?}");
     assert!(seen.iter().any(|p| p == "/v3/memories/add/"), "{seen:?}");
 }
+
+#[test]
+fn snapshots_leave_out_secrets_and_the_home_folder() {
+    let env = Env::new("snapshots");
+    std::fs::write(env.project.join(".env"), "TOKEN=hunter2\n").unwrap();
+    let write = steps(json!([["bash", {"command": "echo hi > note.txt"}]]));
+    let events = env.run(&write, &[]);
+    let changed = events
+        .iter()
+        .find(|e| e["type"] == "files_changed")
+        .expect("a files_changed event")
+        .to_string();
+    assert!(changed.contains("note.txt"), "{changed}");
+    let store = env.root.join("data/snapshots");
+    let objects = Command::new("git")
+        .arg("--git-dir")
+        .arg(
+            std::fs::read_dir(&store)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path(),
+        )
+        .args(["cat-file", "--batch-all-objects", "--batch"])
+        .output()
+        .unwrap();
+    let objects = String::from_utf8_lossy(&objects.stdout).into_owned();
+    assert!(objects.contains("hi"), "{objects}");
+    assert!(!objects.contains("hunter2"), "the secret was copied");
+
+    // Opened in the home folder, mage copies nothing.
+    let mut env = Env::new("snapshots-home");
+    env.project = env.root.join("home");
+    let events = env.run(&write, &[]);
+    assert!(env.project.join("note.txt").exists());
+    assert!(!events.iter().any(|e| e["type"] == "files_changed"));
+    assert!(!env.root.join("data/snapshots").exists());
+}

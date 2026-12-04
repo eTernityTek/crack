@@ -176,7 +176,7 @@ impl MageView {
                         .map(|t| t.after.clone()),
                 ) else {
                     self.show_toast(
-                        "File snapshots aren't available (is git installed?).",
+                        "File snapshots aren't available: git is missing, or this is your home or another private folder.",
                         true,
                         cx,
                     );
@@ -323,7 +323,7 @@ impl MageView {
         };
         let Some(snapshots) = self.snapshots() else {
             self.show_toast(
-                "File snapshots aren't available (is git installed?).",
+                "File snapshots aren't available: git is missing, or this is your home or another private folder.",
                 true,
                 cx,
             );

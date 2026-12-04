@@ -175,6 +175,10 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Interrupting a snapshot in the window**: unit tests cover stopping git, but
+  pressing esc twice during a slow snapshot (before the first tool, and after the
+  reply) hasn't been tried by a person. Check: in a project with a few gigabytes of
+  unignored files, interrupt at both points; the prompt should come back at once.
 - [ ] **Text selection**: drag-selecting while a reply is still streaming, dragging past
   the top or bottom of the transcript (it doesn't scroll by itself yet), selecting in a
   subagent's transcript, an input method (IME) alongside it, and middle-click paste on
